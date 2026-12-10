@@ -4,7 +4,7 @@
 
 **設定教學請看 [SETUP.md](SETUP.md)。**
 
-點餐頁網址：https://joye594211314.github.io/lunch-order/
+點餐頁網址：https://lunch-helper.github.io/lunch-order/
 
 ## 流程
 

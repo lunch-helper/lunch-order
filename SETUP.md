@@ -159,31 +159,59 @@ LIFF 現在只能建在 LINE Login channel 底下。
 
 ## 步驟 8：把點餐網頁放上 GitHub Pages
 
-1. 打開這個專案的 `liff/config.js`，填兩個值：
+點餐網頁的程式已經放在 GitHub 的 `lunch-helper/lunch-order`。你不用下載、上傳檔案，只要「複製一份到自己帳號」（Fork）、改兩個設定值、打開發布功能就好，全部在 GitHub 網頁上操作。
+
+### 8-1 Fork（複製一份到自己帳號）
+
+1. 登入 <https://github.com/>（沒有帳號就先免費註冊）。
+2. 打開 <https://github.com/lunch-helper/lunch-order>，按右上的「**Fork**」。
+3. Owner 選你自己的帳號，Repository name 保持 `lunch-order`，按「**Create fork**」。
+4. 完成後網址會變成 `https://github.com/你的帳號/lunch-order`，這就是你自己的一份。
+
+### 8-2 改 `liff/config.js` 的兩個值
+
+1. 在你的 repo 點進 `liff` 資料夾 → `config.js` → 右上的鉛筆圖示（Edit this file）。
+2. 把這兩行改成你自己的值（引號要留著）：
 
    ```js
    LIFF_ID: '2001234567-AbCdEfGh',
    API_URL: 'https://script.google.com/macros/s/.../exec',
    ```
 
-   `API_URL` **不要**加 `?key=`。這兩個值不是密碼，放在公開網頁沒關係，因為後端每個請求都會跟 LINE 確認身分。
+   - `LIFF_ID`：步驟 2 的 LIFF ID。
+   - `API_URL`：步驟 6 的 Apps Script 網址（`/exec` 結尾），**不要**加 `?key=`。
+   - 這兩個值不是密碼，放在公開網頁沒關係，因為後端每個請求都會跟 LINE 確認身分。
+3. 按右上「**Commit changes...**」→ 再按一次「**Commit changes**」。
 
-2. 登入 <https://github.com/>，右上 ＋ →「New repository」：
-   - 名稱：`line-lunch`
-   - **Public**（免費帳號的 GitHub Pages 要公開）
-   - Create repository
-3. 在新 repo 頁面按「uploading an existing file」，把 `liff` 資料夾**裡面的檔案**（`index.html`、`app.js`、`core.js`、`mock.js`、`config.js`、`style.css`）全部拖進去 → Commit changes。
-   注意是拖檔案，不是拖 `liff` 資料夾本身。
-4. repo 的「Settings」→ 左邊「Pages」→ Source 選「Deploy from a branch」→ Branch 選 `main`、資料夾 `/ (root)` → Save。
-5. 等 1～2 分鐘，上面會顯示網址，例如 `https://你的帳號.github.io/line-lunch/`。
-6. 先用電腦打開 `https://你的帳號.github.io/line-lunch/?mock=1`，看到模擬模式的點餐畫面，就代表網頁正常。
-7. 回到 LINE Developers → LINE Login channel → LIFF → 你的 LIFF app → Endpoint URL 改成 `https://你的帳號.github.io/line-lunch/`（結尾要有 `/`）→ Update。
+### 8-3 打開 GitHub Pages、執行發布
 
-**以後改了 `liff/` 裡的檔案**：回到 GitHub repo 再上傳一次覆蓋，等 1～2 分鐘。手機上的 LINE 可能有快取，關掉點餐頁重開就好。
+1. repo 上方「**Settings**」→ 左邊「**Pages**」→「Build and deployment」的 Source 選「**GitHub Actions**」（選了就生效，不用按儲存）。
+2. repo 上方「**Actions**」分頁。Fork 來的 repo 預設不會自動執行，會看到一段說明，按綠色的「**I understand my workflows, go ahead and enable them**」。
+3. 左邊點「**測試並發布點餐頁**」→ 右邊「**Run workflow**」→ 再按綠色的「**Run workflow**」。
+4. 等 1～2 分鐘，出現**綠色勾勾**就是發布成功。（紅色叉叉的話，點進去看哪一步失敗。）
+5. 網址是 `https://你的帳號.github.io/lunch-order/`（Settings → Pages 上方也會顯示）。
+6. 先用電腦打開 `https://你的帳號.github.io/lunch-order/?mock=1`，看到模擬模式的點餐畫面，就代表網頁正常。
 
-> **放在自己獨立的 repo**：點餐網頁最好放在一個**只放點餐頁**的 GitHub repo（例如 `lunch-order`），不要放在別的專案 repo 的子資料夾裡。網址就是 `https://你的帳號.github.io/lunch-order/`。如果之後換 repo（搬家），把新 repo 的根目錄放上這 6 個檔案、打開 Pages，再把 LIFF 的 Endpoint URL 改成新網址；舊網址可以放一個會自動跳到新網址的 `index.html`（保留 `?參數`），舊連結就還能用。
+### 8-4 把 LIFF 的 Endpoint URL 改成你的網址
 
-> 會用 git 的話，也可以用 `tools/deploy-gh-pages.sh`（說明在檔案開頭）。
+回到 LINE Developers → LINE Login channel →「LIFF」分頁 → 你的 LIFF app → Endpoint URL 旁的「**Edit**」→ 改成 `https://你的帳號.github.io/lunch-order/`（結尾要有 `/`）→「**Update**」。
+
+### 8-5（選做）不想讓網址露出個人帳號
+
+網址裡會有你的 GitHub 帳號名稱。如果不想讓同事看到，可以建一個免費的 GitHub 組織，把 repo 移過去：
+
+1. GitHub 右上頭像 →「Your organizations」→「**New organization**」→ 選 **Free** 方案，取一個名字（例如 `我們公司-lunch`），這個名字會出現在網址裡。
+2. 回到你的 repo →「Settings」→ 最下面「Danger Zone」→「**Transfer**」→ 選剛建的組織 → 照畫面輸入確認文字 → 確定。
+3. 移過去後網址變成 `https://組織名.github.io/lunch-order/`。到新位置的「Actions」分頁，再按一次「Run workflow」，確認綠勾。
+4. 回 LINE Developers，把 LIFF 的 Endpoint URL 改成新網址（同 8-4）。
+
+### 以後怎麼更新網頁
+
+- **自己改設定或程式**：在 GitHub 網頁上點檔案 → 鉛筆 → 改完按「Commit changes」。GitHub 會自動跑測試並重新發布，約 1～2 分鐘，Actions 分頁出現綠勾就是好了。手機上的 LINE 可能有快取，關掉點餐頁重開就好。
+- **原作者出了新版**：到你的 repo 首頁，按檔案列表上方的「**Sync fork**」→「**Update branch**」。更新後一樣會自動發布。
+  - 如果出現**衝突**（Conflicts，通常是原作者也改了 `config.js`），**不要**直接按「**Discard commits**」：那會把你自己的修改（包括 `config.js` 裡你的 `LIFF_ID`、`API_URL`）全部丟掉，換回原作者的設定，點餐頁就會壞掉。
+  - 萬一已經按了，照 8-2 再改一次 `config.js` 就會恢復。
+  - 新版如果也改了後端（`apps-script/`），還要把新的 `Code.gs`、`Core.gs` 貼到 Apps Script 並部署新版本（見步驟 6 的「以後改程式碼要注意」）。
 
 ## 步驟 9：拉機器人進群組，試一次
 
@@ -220,7 +248,7 @@ LINE Pay 官方的收款 API 需要登記的商家帳號，個人用不了，所
 
 **技術備註**：收款圖片存在試算表自動建立的「Payments」工作表（不用 Google 雲端硬碟，不需要新的授權）；「Orders」工作表會自動多出 `claimedAt`、`confirmedAt` 兩欄。舊的試算表**不用手動改**，更新程式後第一次使用時自動補欄位。舊資料中「已付款＝TRUE」的視為「已確認」。
 
-**更新程式（已經在用的人）**：把新的 `Code.gs`、`Core.gs` 重新貼到 Apps Script → 儲存 →「部署」→「管理部署作業」→ 鉛筆 → 版本選「新版本」→ 部署（不要新增部署作業）。沒有新的指令碼屬性，也沒有新的授權視窗。網頁（`liff/`）重新上傳到 GitHub 覆蓋即可。
+**更新程式（已經在用的人）**：把新的 `Code.gs`、`Core.gs` 重新貼到 Apps Script → 儲存 →「部署」→「管理部署作業」→ 鉛筆 → 版本選「新版本」→ 部署（不要新增部署作業）。沒有新的指令碼屬性，也沒有新的授權視窗。網頁（`liff/`）在 GitHub 按「Sync fork」更新即可（見步驟 8「以後怎麼更新網頁」）。
 
 ## 飲料的甜度／冰塊、餐點的備註
 
@@ -236,7 +264,7 @@ LINE Pay 官方的收款 API 需要登記的商家帳號，個人用不了，所
 2. AI 辨識菜單時會判斷每個品項是不是飲料。
 3. 都沒有的舊菜單、舊常用店家，用品名和分類的關鍵字自動判斷（茶、奶茶、咖啡、拿鐵、果汁、可樂、豆漿、分類「飲料」…），並排除茶葉蛋、奶油、烏龍麵、冬瓜排骨這類食物。判斷錯了，管理員勾選即可修正。
 
-**更新程式（已經在用的人）**：`Code.gs` 和 `Core.gs` 都有改，要重新貼到 Apps Script → 儲存 →「部署」→「管理部署作業」→ 鉛筆 → 版本選「新版本」→ 部署。沒有新的指令碼屬性，也沒有新的授權。網頁（`liff/`）重新上傳到 GitHub 覆蓋即可。舊的菜單、常用店家、訂單都不用改。
+**更新程式（已經在用的人）**：`Code.gs` 和 `Core.gs` 都有改，要重新貼到 Apps Script → 儲存 →「部署」→「管理部署作業」→ 鉛筆 → 版本選「新版本」→ 部署。沒有新的指令碼屬性，也沒有新的授權。網頁（`liff/`）在 GitHub 按「Sync fork」更新即可（見步驟 8「以後怎麼更新網頁」）。舊的菜單、常用店家、訂單都不用改。
 
 ## 同時開好幾份菜單（例如便當＋飲料）
 
@@ -259,7 +287,7 @@ LINE Pay 官方的收款 API 需要登記的商家帳號，個人用不了，所
 - 「存成常用店家」按下去馬上顯示成功，背景再存；萬一失敗會復原並顯示原因。
 - 收款方式的圖片不再每次開頁都下載：開頁只拿名稱和備註，圖片下載一次後存在手機裡，管理員換了圖片才會重新下載。
 
-**更新程式（已經在用的人）**：`Code.gs` 和 `Core.gs` 都有改，要重新貼到 Apps Script → 儲存 →「部署」→「管理部署作業」→ 鉛筆 → 版本選「新版本」→ 部署。**不用**改試算表、沒有新的指令碼屬性、沒有新的授權。舊的菜單、訂單、常用店家照常使用。網頁（`liff/`）重新上傳到 GitHub 覆蓋即可。
+**更新程式（已經在用的人）**：`Code.gs` 和 `Core.gs` 都有改，要重新貼到 Apps Script → 儲存 →「部署」→「管理部署作業」→ 鉛筆 → 版本選「新版本」→ 部署。**不用**改試算表、沒有新的指令碼屬性、沒有新的授權。舊的菜單、訂單、常用店家照常使用。網頁（`liff/`）在 GitHub 按「Sync fork」更新即可（見步驟 8「以後怎麼更新網頁」）。
 
 ## 複製之前的菜單
 
@@ -325,7 +353,7 @@ A：`LIFF_ID` 指令碼屬性和 `config.js` 的 LIFF_ID 不一致。
 A：`ADMIN_USER_IDS` 填的 userId 要是機器人回覆「我的ID」的那串。LINE Login 和 Messaging API 要在**同一個 Provider**，userId 才會一樣。點餐頁最下方也有「複製我的 LINE userId」可以對照。
 
 **Q：改了程式沒效果**
-A：Apps Script 要「管理部署作業」→「新版本」；網頁要重新上傳到 GitHub，手機關掉點餐頁重開。
+A：Apps Script 要「管理部署作業」→「新版本」；網頁要在 GitHub 上 Commit（或 Sync fork），等 Actions 出現綠勾，手機再關掉點餐頁重開。
 
 **Q：更新後手機上還是舊畫面**
 A：LINE 可能會把網頁快取最多約 10 分鐘，過一段時間再關掉點餐頁重開。看點餐頁最下方的「版本」標籤，確認是不是新版的號碼。

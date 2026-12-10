@@ -1,0 +1,53 @@
+# 推到 main 時：先跑測試，通過才把 liff/ 發布到 GitHub Pages。
+# 測試沒過就不會發布，線上的點餐頁維持上一版。
+name: 測試並發布點餐頁
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 單元測試
+        run: npm test
+      - name: 檢查 liff/core.js 和 apps-script/Core.gs 一致
+        run: |
+          cmp apps-script/Core.gs liff/core.js || { echo "::error::liff/core.js 跟 Core.gs 不一樣，請執行 npm run sync"; exit 1; }
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 準備網頁檔案
+        run: |
+          mkdir -p _site
+          cp liff/*.html liff/*.js liff/*.css _site/
+          touch _site/.nojekyll
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v4

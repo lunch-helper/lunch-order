@@ -1,0 +1,1362 @@
+/**
+ * LINE 午餐點餐機器人 — Google Apps Script 後端
+ *
+ * 一個網頁應用程式網址同時負責兩件事：
+ *   1. LINE Webhook（網址後面要加 ?key=WEBHOOK_KEY）
+ *   2. LIFF 點餐頁的 JSON API（POST，Content-Type: text/plain）
+ *
+ * 需要的「指令碼屬性」（專案設定 → 指令碼屬性）：
+ *   LINE_CHANNEL_ACCESS_TOKEN  Messaging API 的 Channel access token（長期）
+ *   LINE_CHANNEL_SECRET        Messaging API 的 Channel secret（目前 Apps Script 無法驗簽，先存著）
+ *   LIFF_ID                    LIFF app 的 ID，例如 2001234567-AbCdEfGh
+ *   GEMINI_API_KEY             Google AI Studio 的 API key
+ *   ADMIN_USER_IDS             管理員 LINE userId，多個用逗號分隔
+ *   WEBHOOK_KEY                Webhook 網址用的密語（執行 generateWebhookKey 自動產生）
+ * 選填：
+ *   GEMINI_MODEL               預設 gemini-flash-latest
+ *   LOGIN_CHANNEL_ID           LINE Login channel ID（預設從 LIFF_ID 前半段取得）
+ *   BOT_DESTINATION            Bot 的 userId（Uxxxx），設了會多檢查 webhook 的 destination 欄位
+ */
+
+var SHEET_MENUS = 'Menus';
+var SHEET_ORDERS = 'Orders';
+var SHEET_GROUPS = 'Groups';
+var MENU_HEADERS = ['menuId', 'createdAt', 'store', 'phone', 'cutoff', 'status', 'itemsJson', 'createdBy', 'note'];
+// claimedAt / confirmedAt 是後來加的欄位：舊試算表第一次用到時會自動補上標題，不用手動改
+var ORDER_HEADERS = ['menuId', 'userId', 'displayName', 'linesJson', 'amount', 'updatedAt', 'paid', 'claimedAt', 'confirmedAt'];
+var GROUP_HEADERS = ['groupId', 'firstSeen', 'lastSeen'];
+
+/* ------------------------------------------------------------------ */
+/* 入口                                                                */
+/* ------------------------------------------------------------------ */
+
+function doGet(e) {
+  var p = (e && e.parameter) || {};
+  // 診斷：瀏覽器打開「部署網址?diag=gemini&key=你的WEBHOOK_KEY」，對設定的模型各做一次最小的純文字呼叫
+  if (p.diag === 'gemini') {
+    if (!checkWebhookKey_(e)) return json_({ ok: false, error: 'key 不對。網址要加上 ?diag=gemini&key=指令碼屬性 WEBHOOK_KEY 的值' });
+    try { return json_(geminiDiag_()); } catch (err) { return json_({ ok: false, error: redactKey_(String(err.message || err)) }); }
+  }
+  return json_({ ok: true, app: 'line-lunch-bot', message: '後端運作中。這個網址是給 LINE 和點餐頁用的。' });
+}
+
+function doPost(e) {
+  var body;
+  try {
+    body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+  } catch (err) {
+    return json_({ ok: false, error: '格式錯誤' });
+  }
+  // LINE Webhook：內容一定有 events 陣列。
+  // 刻意「不 return 任何東西」：Apps Script 回傳內容時會先 302 轉址，LINE 後台的「Verify」會顯示 302 錯誤；
+  // 不回傳內容就會直接回 200，Verify 才會顯示成功。
+  if (body && Array.isArray(body.events)) {
+    if (checkWebhookKey_(e)) handleWebhook_(body);
+    return;
+  }
+  return json_(handleApi_(body || {}));
+}
+
+function json_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function prop_(key, def) {
+  var v = PropertiesService.getScriptProperties().getProperty(key);
+  return (v === null || v === undefined || v === '') ? def : String(v).trim();
+}
+
+/* ------------------------------------------------------------------ */
+/* 安全：Webhook 密語、LIFF token 驗證、管理員                          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Apps Script 的 doPost 讀不到 HTTP header，所以無法驗證 LINE 的 x-line-signature。
+ * 替代做法：Webhook 網址加上只有你和 LINE 知道的 ?key=密語。
+ * 另外機器人只用 reply（回覆）回應，偽造的事件拿不到有效的 replyToken，所以就算有人偽造也看不到資料。
+ */
+function checkWebhookKey_(e) {
+  var expected = prop_('WEBHOOK_KEY', '');
+  var got = (e && e.parameter && e.parameter.key) || '';
+  return !!expected && got === expected;
+}
+
+function loginChannelId_() {
+  var id = prop_('LOGIN_CHANNEL_ID', '');
+  if (id) return id;
+  var m = prop_('LIFF_ID', '').match(/^(\d+)-/);
+  return m ? m[1] : '';
+}
+
+/** 用 LINE 的 verify API 驗證 LIFF access token，再取得本人 profile。防止有人冒充別人點餐。 */
+function authUser_(token) {
+  if (!token) throw new Error('沒有登入 LINE，請從 LINE 裡開啟點餐頁');
+  var channelId = loginChannelId_();
+  if (!channelId) throw new Error('後端還沒設定 LIFF_ID');
+  var cache = CacheService.getScriptCache();
+  var hash = Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, token));
+  var cacheKey = 'tok_' + hash;
+  var hit = cache.get(cacheKey);
+  if (hit) return JSON.parse(hit);
+
+  var v = UrlFetchApp.fetch('https://api.line.me/oauth2/v2.1/verify?access_token=' + encodeURIComponent(token), { muteHttpExceptions: true });
+  if (v.getResponseCode() !== 200) throw new Error('LINE 登入已過期，請關掉點餐頁重新開啟');
+  var info = JSON.parse(v.getContentText());
+  if (String(info.client_id) !== String(channelId)) throw new Error('登入來源不對（不是這個點餐系統的 LIFF）');
+  if (!(Number(info.expires_in) > 0)) throw new Error('LINE 登入已過期，請重新開啟');
+
+  var p = UrlFetchApp.fetch('https://api.line.me/v2/profile', {
+    headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true
+  });
+  if (p.getResponseCode() !== 200) throw new Error('讀不到 LINE 個人資料，請確認 LIFF 有勾選 profile 權限');
+  var prof = JSON.parse(p.getContentText());
+  var user = { userId: prof.userId, name: prof.displayName || 'LINE 使用者', picture: prof.pictureUrl || '' };
+  // 記 1 小時（不超過 token 剩下的有效時間），同一個人一小時內再開不用再問 LINE
+  cache.put(cacheKey, JSON.stringify(user), Math.max(60, Math.min(3600, Number(info.expires_in) || 60)));
+  return user;
+}
+
+function adminIds_() {
+  return prop_('ADMIN_USER_IDS', '').split(/[,\s，]+/).filter(function (s) { return s; });
+}
+function isAdmin_(userId) {
+  return !!userId && adminIds_().indexOf(userId) >= 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* 試算表存取                                                          */
+/* ------------------------------------------------------------------ */
+
+var HEADERS_CHECKED_ = {};
+
+/** 取得工作表；不存在就建立。已存在但缺少新欄位的標題，會自動補上（舊資料不動） */
+function sheet_(name, headers) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sh = ss.getSheetByName(name);
+  if (!sh) {
+    sh = ss.insertSheet(name);
+    sh.getRange(1, 1, 1, headers.length).setValues([headers]);
+    sh.setFrozenRows(1);
+    HEADERS_CHECKED_[name] = true;
+  } else if (!HEADERS_CHECKED_[name]) {
+    HEADERS_CHECKED_[name] = true;
+    // 標題檢查過就記 6 小時，之後每次呼叫少讀一次試算表
+    var hk = 'hdr_' + name + '_' + headers.length;
+    var hc = CacheService.getScriptCache();
+    if (hc.get(hk)) return sh;
+    if (sh.getMaxColumns && sh.getMaxColumns() < headers.length) {
+      sh.insertColumnsAfter(sh.getMaxColumns(), headers.length - sh.getMaxColumns());
+    }
+    var cur = sh.getRange(1, 1, 1, headers.length).getValues()[0];
+    var fixed = false;
+    for (var i = 0; i < headers.length; i++) {
+      if (cur[i] === '' || cur[i] === null || cur[i] === undefined) { cur[i] = headers[i]; fixed = true; }
+    }
+    if (fixed) sh.getRange(1, 1, 1, headers.length).setValues([cur]); // 一次寫完，不要一格一格寫
+    hc.put(hk, '1', 21600);
+  }
+  return sh;
+}
+
+/* ---- 快取（CacheService）：常讀、少寫的資料。寫入時一定要呼叫 dropCache_ ---- */
+var CACHE_MAX_ = 95000; // CacheService 一個值最多 100KB
+function cacheGetJson_(key) {
+  try { var v = CacheService.getScriptCache().get(key); return v ? JSON.parse(v) : null; } catch (e) { return null; }
+}
+function cachePutJson_(key, obj, sec) {
+  try { var t = JSON.stringify(obj); if (t.length < CACHE_MAX_) CacheService.getScriptCache().put(key, t, sec); } catch (e) {}
+}
+/**
+ * 清掉快取。用「版本號」的方式：版本號換掉，舊的快取就再也不會被讀到；
+ * 就算有一個正在讀舊資料的請求晚一步寫回快取，也是寫在舊版本號底下，不會蓋掉新資料。
+ */
+function dropCache_(key) {
+  try { CacheService.getScriptCache().put('ver_' + key, String(Date.now()) + Math.random().toString(36).slice(2, 6), 21600); } catch (e) {}
+}
+function verKey_(key) {
+  var v = null;
+  try { v = CacheService.getScriptCache().get('ver_' + key); } catch (e) {}
+  return key + '@' + (v || '0');
+}
+
+function readRows_(name, headers) {
+  var sh = sheet_(name, headers);
+  var values = sh.getDataRange().getValues();
+  var rows = [];
+  for (var r = 1; r < values.length; r++) {
+    var obj = { _row: r + 1 };
+    for (var c = 0; c < headers.length; c++) obj[headers[c]] = values[r][c];
+    rows.push(obj);
+  }
+  return rows;
+}
+
+/** 只讀工作表最後 n 列（新的資料都在最後面），試算表越用越大也不會變慢 */
+function readTailRows_(name, headers, n) {
+  var sh = sheet_(name, headers);
+  var last = sh.getLastRow();
+  if (last < 2) return [];
+  var start = Math.max(2, last - n + 1);
+  var values = sh.getRange(start, 1, last - start + 1, headers.length).getValues();
+  return values.map(function (v, i) {
+    var obj = { _row: start + i };
+    for (var c = 0; c < headers.length; c++) obj[headers[c]] = v[c];
+    return obj;
+  });
+}
+
+function rowToMenu_(r) {
+  var items = [];
+  try { items = JSON.parse(r.itemsJson || '[]'); } catch (e) {}
+  return {
+    menuId: String(r.menuId), createdAt: Number(r.createdAt), store: String(r.store || ''),
+    phone: String(r.phone || ''), cutoff: Number(r.cutoff), status: String(r.status || 'open'),
+    items: items, createdBy: String(r.createdBy || ''), note: String(r.note || ''), _row: r._row
+  };
+}
+
+function rowToOrder_(r) {
+  var lines = [];
+  try { lines = JSON.parse(r.linesJson || '[]'); } catch (e) {}
+  return {
+    menuId: String(r.menuId), userId: String(r.userId), name: String(r.displayName || ''),
+    lines: lines, amount: Number(r.amount) || 0, updatedAt: Number(r.updatedAt) || 0,
+    paid: r.paid === true || String(r.paid).toUpperCase() === 'TRUE',
+    claimedAt: Number(r.claimedAt) || 0, confirmedAt: Number(r.confirmedAt) || 0, _row: r._row
+  };
+}
+
+/** 給本人看的訂單（含付款狀態） */
+function myOrderView_(o) {
+  return {
+    lines: o.lines, amount: o.amount, updatedAt: o.updatedAt, paid: o.paid,
+    payStatus: payStatusOf_(o), claimedAt: o.claimedAt || 0, confirmedAt: o.confirmedAt || 0
+  };
+}
+
+function allMenus_() {
+  return readRows_(SHEET_MENUS, MENU_HEADERS).filter(function (r) { return r.menuId; }).map(rowToMenu_);
+}
+
+/** 最近 30 份菜單（點餐頁、機器人用）。快取 5 分鐘，發布、結單、重新開放時清掉 */
+var RECENT_MENUS_KEY_ = 'menus_recent_v1';
+function recentMenus_() {
+  var key = verKey_(RECENT_MENUS_KEY_);
+  var hit = cacheGetJson_(key);
+  if (hit) return hit;
+  var menus = readTailRows_(SHEET_MENUS, MENU_HEADERS, 30).filter(function (r) { return r.menuId; }).map(rowToMenu_);
+  cachePutJson_(key, menus, 300);
+  return menus;
+}
+
+function currentMenu_() {
+  var menus = recentMenus_();
+  if (!menus.length) return null;
+  menus.sort(function (a, b) { return b.createdAt - a.createdAt; });
+  return menus[0];
+}
+
+function menuById_(id, fresh) {
+  if (!id) return currentMenu_();
+  var pickId = function (m) { return m.menuId === String(id); };
+  // 要寫入的時候（fresh）不用快取，列號一定要是最新的
+  var found = fresh ? null : recentMenus_().filter(pickId)[0];
+  if (!found) found = allMenus_().filter(pickId)[0];
+  if (!found) throw new Error('找不到這份菜單');
+  return found;
+}
+
+function ordersFor_(menuId) {
+  return ordersForMenus_([menuId]);
+}
+
+/**
+ * 好幾份菜單的訂單。先只讀 menuId 那一欄找到第一筆相關的列，再讀從那裡到最後的列，
+ * 舊訂單越來越多也不用整張表讀出來。
+ */
+function ordersForMenus_(menuIds) {
+  var want = {};
+  menuIds.forEach(function (id) { want[String(id)] = true; });
+  var sh = sheet_(SHEET_ORDERS, ORDER_HEADERS);
+  var last = sh.getLastRow();
+  if (last < 2) return [];
+  var ids = sh.getRange(2, 1, last - 1, 1).getValues();
+  var first = -1;
+  for (var i = 0; i < ids.length; i++) { if (want[String(ids[i][0])]) { first = i + 2; break; } }
+  if (first < 0) return [];
+  var values = sh.getRange(first, 1, last - first + 1, ORDER_HEADERS.length).getValues();
+  var out = [];
+  values.forEach(function (v, k) {
+    if (!want[String(v[0])]) return;
+    var obj = { _row: first + k };
+    for (var c = 0; c < ORDER_HEADERS.length; c++) obj[ORDER_HEADERS[c]] = v[c];
+    out.push(rowToOrder_(obj));
+  });
+  return out;
+}
+
+function withLock_(fn) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try { return fn(); } finally { lock.releaseLock(); }
+}
+
+function publicMenu_(m, now) {
+  if (!m) return null;
+  return {
+    menuId: m.menuId, store: m.store, phone: m.phone, cutoff: m.cutoff,
+    cutoffText: formatTime_(m.cutoff), status: m.status, open: menuIsOpen_(m, now),
+    items: m.items, note: m.note
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* LIFF API                                                            */
+/* ------------------------------------------------------------------ */
+
+function handleApi_(req) {
+  try {
+    var action = String(req.action || '');
+    if (action === 'ping') return { ok: true, now: Date.now() };
+    var user = authUser_(req.accessToken);
+    var admin = isAdmin_(user.userId);
+
+    switch (action) {
+      case 'me': return { ok: true, user: user, isAdmin: admin };
+      case 'getMenu': return apiGetMenu_(user, admin, req);
+      case 'bootstrap': return apiBootstrap_(user, admin, req);
+      case 'saveOrder': return apiSaveOrder_(user, req);
+      case 'cancelOrder': return apiCancelOrder_(user, req);
+      case 'getPayInfo': return apiGetPayInfo_();
+      case 'claimPaid': return apiClaimPaid_(user, req);
+    }
+    if (!admin) throw new Error('只有管理員可以使用這個功能');
+    switch (action) {
+      case 'extractMenu': return apiExtractMenu_(req);
+      case 'publishMenu': return apiPublishMenu_(user, req);
+      case 'closeMenu': return apiSetStatus_(req, 'closed');
+      case 'reopenMenu': return apiSetStatus_(req, 'open');
+      case 'getSummary': return apiGetSummary_(req);
+      case 'setPaid': return apiSetPaid_(req);
+      case 'listMenus': return apiListMenus_();
+      case 'listGroups': return apiListGroups_();
+      case 'pushMenu': return apiPushMenu_(req);
+      case 'savePayMethod': return apiSavePayMethod_(req);
+      case 'deletePayMethod': return apiDeletePayMethod_(req);
+      case 'listStores': return apiListStores_();
+      case 'saveStore': return apiSaveStore_(req);
+      case 'deleteStore': return apiDeleteStore_(req);
+    }
+    throw new Error('未知的動作：' + action);
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+}
+
+/**
+ * 點餐頁資料。可以同時開好幾份菜單（例如便當＋飲料），全部回傳在 menus，每份附上「我的訂單」。
+ * menu / myOrder 是第一份（舊版網頁相容）。req.menuId：分享連結指定的菜單，一定會包含在內。
+ */
+function apiGetMenu_(user, admin, req) {
+  var now = Date.now();
+  var wantId = req && req.menuId ? String(req.menuId) : '';
+  var menus = recentMenus_();
+  if (wantId && !menus.some(function (m) { return m.menuId === wantId; })) {
+    try { menus = menus.concat([menuById_(wantId)]); } catch (e) {}
+  }
+  var act = activeMenus_(menus, now, wantId);
+  var mineAll = act.length ? ordersForMenus_(act.map(function (m) { return m.menuId; }))
+    .filter(function (o) { return o.userId === user.userId; }) : [];
+  var list = act.map(function (m) {
+    var o = mineAll.filter(function (x) { return x.menuId === m.menuId; })[0];
+    return { menu: publicMenu_(m, now), myOrder: o ? myOrderView_(o) : null };
+  });
+  return {
+    ok: true, user: user, isAdmin: admin, now: now, menus: list,
+    menu: list[0] ? list[0].menu : null, myOrder: list[0] ? list[0].myOrder : null
+  };
+}
+
+/**
+ * 開頁面時一次拿齊（取代 getMenu + getPayInfo + listMenus + listStores + listGroups 好幾趟）：
+ * - 所有人：開放中的菜單、每份的「我的訂單」、收款方式（有訂單才給，圖片比較大）
+ * - 管理員：再加上菜單清單、常用店家、群組
+ */
+function apiBootstrap_(user, admin, req) {
+  var r = apiGetMenu_(user, admin, req);
+  var hasOrder = r.menus.some(function (x) { return !!x.myOrder; });
+  if (hasOrder || admin) r.payMethods = allPayMethods_().map(publicPay_);
+  if (admin) {
+    r.admin = { menus: apiListMenus_().menus, stores: apiListStores_().stores, groups: apiListGroups_().groups };
+  }
+  return r;
+}
+
+function apiSaveOrder_(user, req) {
+  return withLock_(function () {
+    var now = Date.now();
+    var m = menuById_(req.menuId);
+    if (!m) throw new Error('目前沒有開放點餐的菜單');
+    if (!menuIsOpen_(m, now)) throw new Error('已經截止囉，不能再修改。請直接找管理員。');
+    var result = sanitizeLines_(req.lines, m.items);
+    var sh = sheet_(SHEET_ORDERS, ORDER_HEADERS);
+    var existing = ordersFor_(m.menuId).filter(function (o) { return o.userId === user.userId; })[0];
+    if (!result.lines.length) {
+      if (existing) sh.deleteRow(existing._row);
+      return { ok: true, myOrder: null };
+    }
+    // 金額沒變，付款狀態照舊；金額變了，之前「我付了」或「已確認」的金額就不對了，改回未付
+    var keep = existing && existing.amount === result.amount;
+    var paid = keep ? existing.paid : false;
+    var claimedAt = keep && existing.claimedAt ? existing.claimedAt : '';
+    var confirmedAt = keep && existing.confirmedAt ? existing.confirmedAt : '';
+    var row = [m.menuId, user.userId, user.name, JSON.stringify(result.lines), result.amount, now, paid, claimedAt, confirmedAt];
+    if (existing) sh.getRange(existing._row, 1, 1, row.length).setValues([row]);
+    else sh.appendRow(row);
+    return { ok: true, myOrder: myOrderView_({ lines: result.lines, amount: result.amount, updatedAt: now, paid: paid, claimedAt: claimedAt, confirmedAt: confirmedAt }) };
+  });
+}
+
+function apiCancelOrder_(user, req) {
+  return apiSaveOrder_(user, { menuId: req.menuId, lines: [] });
+}
+
+function apiExtractMenu_(req) {
+  var b64 = String(req.imageBase64 || '');
+  if (!b64) throw new Error('沒有收到照片');
+  if (b64.length > 8 * 1024 * 1024) throw new Error('照片太大，請重新拍或裁切');
+  var mime = /^image\/(jpeg|png|webp)$/.test(req.mimeType) ? req.mimeType : 'image/jpeg';
+  return { ok: true, result: geminiExtract_(b64, mime) };
+}
+
+var GEMINI_PROMPT = [
+  '這是一張台灣餐廳/便當店的紙本菜單照片。請把菜單上所有可以點的餐點列出來，輸出 JSON。',
+  '規則：',
+  '1. name：品名，使用繁體中文，照菜單上的寫法，不要加價格。',
+  '2. 欄位式規格：如果同一列品名旁邊有好幾個價格欄（例如欄位標題是「麵 178｜粄條 178｜手工麵疙瘩 188」，或大/小、乾/湯），這是「一個品項、多個規格」：',
+  '   - 只輸出一個品項，不要拆成好幾個品項。',
+  '   - price 填這些規格裡最便宜的價格。',
+  '   - options 把每一個規格都列出來（包含最便宜的那個），add 是這個規格的價格減掉 price，所以最便宜的規格 add 是 0。',
+  '     例：{"name":"特選牛雙寶","price":178,"options":[{"name":"麵","add":0},{"name":"粄條","add":0},{"name":"手工麵疙瘩","add":10}]}',
+  '3. 只有一種價格的品項：price 填那個價格，options 給空陣列。如果菜單有寫「加大 +10」這種加價，可以放進 options：[{"name":"加大","add":10}]。',
+  '4. price 看不清楚或沒有標價填 null。',
+  '5. category：菜單上的分類標題（例如 便當、咖哩、麵類、湯品、飲料），沒有就給空字串。',
+  '6. 菜單很密的話也要把所有品項都列出來，不要漏掉、不要合併不同品項。只列菜單上真的有的品項，不要自己編造。',
+  '7. store 填店名、phone 填電話（看得到的話），沒有就給空字串。',
+  '8. isDrink：這個品項是不是「飲料」（可以選甜度、冰塊的，例如奶茶、紅茶、咖啡、果汁、可樂、豆漿）。是就 true，不是就 false。',
+  '   注意：茶葉蛋、奶油類餐點、烏龍麵、冬瓜排骨湯這類食物不是飲料。分類標題是「飲料」「飲品」底下的品項通常是飲料。',
+  '9. isAddon：這個品項是不是「加料」——菜單上「加料」「配料」「加購」「加」區塊裡、要加在別的品項上的東西（例如珍珠、椰果、蘆薈、粉圓、仙草、布丁、加蛋）。是就 true，category 填「加料」；一般可以單點的品項填 false。加料的 price 填加價金額（例如「+10」就填 10），isDrink 填 false。',
+  '10. 只輸出 JSON，不要加說明文字。'
+].join('\n');
+
+var GEMINI_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    store: { type: 'STRING' },
+    phone: { type: 'STRING' },
+    items: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          name: { type: 'STRING' },
+          price: { type: 'NUMBER', nullable: true },
+          category: { type: 'STRING' },
+          isDrink: { type: 'BOOLEAN', nullable: true },
+          isAddon: { type: 'BOOLEAN', nullable: true },
+          options: {
+            type: 'ARRAY',
+            items: { type: 'OBJECT', properties: { name: { type: 'STRING' }, add: { type: 'NUMBER' } }, required: ['name'] }
+          }
+        },
+        required: ['name']
+      }
+    }
+  },
+  required: ['items']
+};
+
+/**
+ * 呼叫 Gemini 一次。
+ * 設定：
+ *   GEMINI_MODEL              預設 gemini-flash-latest
+ *   GEMINI_THINKING_LEVEL     預設 MINIMAL（思考最少，最快）。可填 LOW / MEDIUM / HIGH；填 OFF 就不送這個設定。
+ *                             模型不支援 MINIMAL 時會自動改用 LOW，再不支援就拿掉這個設定。
+ *   GEMINI_RETRY              預設 on：只有「回傳格式看不懂」時自動重試一次。填 off 就不重試。
+ *   GEMINI_MAX_OUTPUT_TOKENS  預設 32768
+ *   GEMINI_MEDIA_RESOLUTION   選填，例如 MEDIA_RESOLUTION_HIGH（看得比較清楚小字，但比較慢）
+ */
+/** 從 Gemini 回應裡取出文字（略過 thought 摘要）、finishReason */
+function geminiText_(data) {
+  var cand = data.candidates && data.candidates[0];
+  var parts = cand && cand.content && cand.content.parts ? cand.content.parts : [];
+  var text = parts.filter(function (p) { return !p.thought; }).map(function (p) { return p.text || ''; }).join('');
+  return { text: text, finishReason: cand ? String(cand.finishReason || '') : '', blockReason: data.promptFeedback ? String(data.promptFeedback.blockReason || '') : '' };
+}
+
+/**
+ * 呼叫次數的上限（一次「AI 辨識」最多打幾次 Gemini）：
+ *   主要模型：第一次 + 格式看不懂重試一次（GEMINI_RETRY）+ 5xx 退避重試一次 = 最多 3 次
+ *   備援模型：主要模型遇到 429／5xx 時換過去，最多 2 次（5xx 再退避一次）
+ *   400 設定不相容（thinking／schema）的重試很快、而且請求被拒，不算在上面，另有上限 3 次。
+ * 429（額度用完）絕不在同一個模型重試；每日額度用完的模型會記下來 30 分鐘，之後直接跳過。
+ */
+var GEMINI_DEFAULT_MODEL = 'gemini-3.5-flash-lite';
+var GEMINI_DEFAULT_FALLBACK = 'gemini-3.5-flash-lite';
+
+function sleep_(ms) { Utilities.sleep(ms); }
+
+function geminiModels_() {
+  var primary = prop_('GEMINI_MODEL', GEMINI_DEFAULT_MODEL);
+  var fb = prop_('GEMINI_FALLBACK_MODEL', GEMINI_DEFAULT_FALLBACK);
+  if (/^(off|none|no)$/i.test(fb)) fb = '';
+  var list = [primary];
+  if (fb && fb !== primary) list.push(fb);
+  return list;
+}
+
+/** 把錯誤內容裡可能出現的 API key 拿掉 */
+function redactKey_(text) {
+  var t = String(text || '');
+  var key = prop_('GEMINI_API_KEY', '');
+  if (key && key.length >= 6) t = t.split(key).join('***');
+  return t.replace(/key=[^&\s"']+/gi, 'key=***').replace(/AIza[0-9A-Za-z_\-]{20,}/g, '***');
+}
+
+/**
+ * 解析 Google 的錯誤 JSON：status、message、QuotaFailure（quotaId／quotaMetric）、RetryInfo（retryDelay）。
+ * 回傳 { status, message, quotaIds:[], quotaMetrics:[], quotaValues:[], retrySec:number|null, quotaKind:'day'|'minute'|'token'|'' }
+ */
+function parseGeminiError_(body) {
+  var out = { status: '', message: '', quotaIds: [], quotaMetrics: [], quotaValues: [], retrySec: null, quotaKind: '' };
+  var j = null;
+  try { j = JSON.parse(body); } catch (e) {}
+  var err = j && j.error ? j.error : null;
+  if (!err) { out.message = snippet_(String(body || ''), 200); return out; }
+  out.status = String(err.status || '');
+  out.message = String(err.message || '');
+  (err.details || []).forEach(function (d) {
+    var type = String(d['@type'] || '');
+    if (/QuotaFailure/.test(type)) {
+      (d.violations || []).forEach(function (v) {
+        if (v.quotaId) out.quotaIds.push(String(v.quotaId));
+        if (v.quotaMetric) out.quotaMetrics.push(String(v.quotaMetric));
+        if (v.quotaValue !== undefined) out.quotaValues.push(String(v.quotaValue));
+      });
+    }
+    if (/RetryInfo/.test(type) && d.retryDelay) {
+      var m = String(d.retryDelay).match(/^([\d.]+)s$/);
+      if (m) out.retrySec = Math.ceil(Number(m[1]));
+    }
+  });
+  var all = (out.quotaIds.join(' ') + ' ' + out.quotaMetrics.join(' ')).toLowerCase();
+  if (/perday|per_day|daily/.test(all)) out.quotaKind = 'day';
+  else if (/token/.test(all) && /minute/.test(all)) out.quotaKind = 'token';
+  else if (/perminute|per_minute/.test(all)) out.quotaKind = 'minute';
+  if (out.retrySec === null) {
+    var mm = out.message.match(/retry in ([\d.]+)\s*s/i);
+    if (mm) out.retrySec = Math.ceil(Number(mm[1]));
+  }
+  return out;
+}
+
+/** 太平洋時間午夜＝每日額度重置。回傳台灣時間幾點（夏令時間 15 點、冬令時間 16 點） */
+function pacificMidnightInTaipeiHour_(now) {
+  // 美國夏令時間：3 月第二個星期日 ～ 11 月第一個星期日
+  var d = new Date(now);
+  var y = d.getUTCFullYear();
+  function nthSundayUtc(month, n) {
+    var first = new Date(Date.UTC(y, month, 1));
+    var day = first.getUTCDay();
+    return Date.UTC(y, month, 1 + ((7 - day) % 7) + (n - 1) * 7, 10); // 當地 2~3 點 ≈ UTC 10 點
+  }
+  var dstStart = nthSundayUtc(2, 2), dstEnd = nthSundayUtc(10, 1);
+  var dst = now >= dstStart && now < dstEnd;
+  return dst ? 15 : 16;
+}
+
+function quotaExhaustedModels_() {
+  try { return JSON.parse(CacheService.getScriptCache().get('gemini_daily_exhausted') || '{}'); } catch (e) { return {}; }
+}
+function markDailyExhausted_(model) {
+  try {
+    var c = CacheService.getScriptCache();
+    var o = quotaExhaustedModels_();
+    o[model] = Date.now();
+    c.put('gemini_daily_exhausted', JSON.stringify(o), 1800); // 快取最多 6 小時，這裡記 30 分鐘，之後再試一次
+  } catch (e) {}
+}
+function isDailyExhausted_(model) {
+  var o = quotaExhaustedModels_();
+  return !!o[model] && Date.now() - o[model] < 1800e3;
+}
+
+/** 組合給使用者看的錯誤訊息（附 Google 原始狀態與訊息，key 已遮蔽） */
+function geminiErrorText_(attempts) {
+  var lines = [];
+  var last = attempts[attempts.length - 1];
+  var kinds = attempts.map(function (a) { return a.kind; });
+  var models = attempts.map(function (a) { return a.model; }).filter(function (m, i, arr) { return arr.indexOf(m) === i; });
+  var hour = pacificMidnightInTaipeiHour_(Date.now());
+  if (kinds.indexOf('day') >= 0 && kinds.every(function (k) { return k === 'day' || k === 'skip'; })) {
+    lines.push('Gemini 今日免費額度用完了（' + models.join('、') + '）。每日額度在太平洋時間午夜重置，也就是台灣時間下午 ' + hour + ' 點。可以先手動輸入品項。');
+  } else if (kinds.indexOf('minute') >= 0 || kinds.indexOf('token') >= 0) {
+    var sec = null;
+    attempts.forEach(function (a) { if (a.retrySec) sec = Math.max(sec || 0, a.retrySec); });
+    lines.push('Gemini 每分鐘的次數上限到了' + (sec ? '，請 ' + sec + ' 秒後再試' : '，請等 1 分鐘再試') + '。也可以先手動輸入品項。');
+  } else if (kinds.indexOf('day') >= 0 || kinds.indexOf('quota') >= 0) {
+    lines.push('Gemini 額度不足（' + models.join('、') + '）。每日額度在台灣時間下午 ' + hour + ' 點重置。可以先手動輸入品項。');
+  } else if (kinds.some(function (k) { return k === 'server'; })) {
+    lines.push('Gemini 伺服器暫時無法使用（忙碌或維護中），請過一兩分鐘再試，或先手動輸入品項。');
+  } else if (kinds.indexOf('badrequest') >= 0) {
+    lines.push('Gemini 不接受我們送出的設定（HTTP 400），已自動拿掉可能不相容的參數重試仍失敗。請把下面「Google 原始回應」告訴我，或先手動輸入品項。');
+  } else if (kinds.indexOf('notfound') >= 0) {
+    lines.push('找不到 Gemini 模型「' + last.model + '」，請檢查指令碼屬性 GEMINI_MODEL／GEMINI_FALLBACK_MODEL。');
+  } else {
+    lines.push('Gemini 呼叫失敗（' + last.code + '），請檢查 GEMINI_API_KEY 或模型設定，或先手動輸入品項。');
+  }
+  // 原始資訊（診斷用）
+  var raw = attempts.filter(function (a) { return a.kind !== 'skip'; }).map(function (a) {
+    var e = a.err || {};
+    var s = a.model + '：HTTP ' + a.code + (e.status ? ' ' + e.status : '');
+    if (e.quotaIds && e.quotaIds.length) s += '，quotaId=' + e.quotaIds.join('/');
+    if (e.message) s += '，' + snippet_(e.message, 160);
+    return s;
+  });
+  if (raw.length) lines.push('（Google 原始回應：' + redactKey_(raw.join('；')) + '）');
+  return lines.join('\n');
+}
+
+/**
+ * 依模型決定思考等級。
+ * Gemini 4 全系列、Gemini 3.7／3.8 Flash 不支援 MINIMAL（會回 400），這些模型改用 LOW。
+ * gemini-flash-latest 這個別名目前指向哪一個模型不確定，所以也當成不支援 MINIMAL。
+ * 參考：Google「Thinking」文件的 Supported thinking levels by model。
+ */
+function thinkingLevelFor_(model, requested) {
+  var lvl = String(requested || 'MINIMAL').toUpperCase();
+  if (lvl === 'OFF') return '';
+  var noMinimal = /^gemini-4|gemini-3\.[78]-flash|^gemini-flash-latest$/i.test(String(model || ''));
+  if (lvl === 'MINIMAL' && noMinimal) return 'LOW';
+  return lvl;
+}
+
+function tweakCacheKey_(model) { return 'gemini_tweak_' + String(model).replace(/[^\w.-]/g, '_').slice(0, 200); }
+function loadTweak_(model) {
+  try { return JSON.parse(CacheService.getScriptCache().get(tweakCacheKey_(model)) || '{}'); } catch (e) { return {}; }
+}
+function saveTweak_(model, tweak) {
+  try {
+    var keep = {};
+    ['thinking', 'noMedia', 'noSchema', 'noTemp', 'capTokens', 'bare'].forEach(function (k) { if (tweak[k] !== undefined) keep[k] = tweak[k]; });
+    CacheService.getScriptCache().put(tweakCacheKey_(model), JSON.stringify(keep), 21600);
+  } catch (e) {}
+}
+
+/**
+ * 對一個模型呼叫。400（參數不相容）時依錯誤內容拿掉／調整有問題的參數再試，最多調整 4 次；
+ * 錯誤內容看不出是哪個參數時，改送「最精簡」的請求（只留 JSON 模式）。
+ * 成功的調整會記住 6 小時，下次直接用，不再浪費一次 400。
+ * 回傳 { code, body, model }
+ */
+function geminiRequest_(model, parts, tweak, budget) {
+  var key = prop_('GEMINI_API_KEY', '');
+  var url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent';
+  var saved = loadTweak_(model);
+  Object.keys(saved).forEach(function (k) { if (tweak[k] === undefined) tweak[k] = saved[k]; });
+  var r;
+  for (var fixes = 0; fixes < 5; fixes++) {
+    var maxTok = Number(prop_('GEMINI_MAX_OUTPUT_TOKENS', '16384')) || 16384;
+    if (tweak.capTokens) maxTok = Math.min(maxTok, 8192);
+    var gc = { maxOutputTokens: maxTok, responseMimeType: 'application/json', responseSchema: GEMINI_SCHEMA };
+    if (!tweak.noTemp) gc.temperature = 0.1;
+    if (tweak.textOnly) { delete gc.responseSchema; delete gc.responseMimeType; gc.maxOutputTokens = 64; }
+    var level = thinkingLevelFor_(model, tweak.thinking !== undefined ? tweak.thinking : prop_('GEMINI_THINKING_LEVEL', 'MINIMAL'));
+    if (level) gc.thinkingConfig = { thinkingLevel: level };
+    var media = prop_('GEMINI_MEDIA_RESOLUTION', '');
+    if (media && !tweak.noMedia && !tweak.textOnly) gc.mediaResolution = media.toUpperCase();
+    if (tweak.noSchema) delete gc.responseSchema;
+    if (tweak.bare) { // 最精簡：不送 thinking、mediaResolution、schema、temperature
+      delete gc.thinkingConfig; delete gc.mediaResolution; delete gc.responseSchema; delete gc.temperature;
+    }
+    var payload = { contents: [{ role: 'user', parts: parts }], generationConfig: gc };
+    budget.calls++;
+    var res = UrlFetchApp.fetch(url, {
+      method: 'post', contentType: 'application/json', payload: JSON.stringify(payload),
+      headers: { 'x-goog-api-key': key }, muteHttpExceptions: true
+    });
+    r = { code: res.getResponseCode(), body: res.getContentText(), model: model };
+    if (r.code !== 400) {
+      if (r.code === 200 && fixes > 0) saveTweak_(model, tweak);
+      return r;
+    }
+    var body = r.body || '';
+    // API key 本身的問題，調整參數也沒用，不要浪費呼叫
+    if (/api[_ ]?key not valid|API_KEY_INVALID|API key expired/i.test(body)) return r;
+    var changed = false;
+    if (/thinking/i.test(body) && gc.thinkingConfig) {
+      tweak.thinking = level === 'MINIMAL' ? 'LOW' : 'OFF';
+      changed = true;
+    } else if (/media_?resolution/i.test(body) && gc.mediaResolution) {
+      tweak.noMedia = true; changed = true;
+    } else if (/schema/i.test(body) && gc.responseSchema) {
+      tweak.noSchema = true; changed = true;
+    } else if (/temperature/i.test(body) && gc.temperature !== undefined) {
+      tweak.noTemp = true; changed = true;
+    } else if (/max_?output_?tokens/i.test(body) && !tweak.capTokens) {
+      tweak.capTokens = true; changed = true;
+    } else if (!tweak.bare && (gc.thinkingConfig || gc.mediaResolution || gc.responseSchema || gc.temperature !== undefined)) {
+      tweak.bare = true; changed = true;
+    }
+    console.log('Gemini（' + model + '）400：' + redactKey_(body).slice(0, 400) + (changed ? '（調整參數後重試）' : ''));
+    if (!changed) return r;
+  }
+  return r;
+}
+
+function geminiExtract_(b64, mime) {
+  if (!prop_('GEMINI_API_KEY', '')) throw new Error('後端還沒設定 GEMINI_API_KEY');
+  var parts = [{ text: GEMINI_PROMPT }, { inline_data: { mime_type: mime, data: b64 } }];
+  var models = geminiModels_();
+  var retryOnParse = prop_('GEMINI_RETRY', 'on').toLowerCase() !== 'off';
+  var budget = { calls: 0 };
+  var attempts = [];   // 失敗紀錄 { model, code, kind, err, retrySec }
+  var t0 = Date.now();
+
+  for (var mi = 0; mi < models.length; mi++) {
+    var model = models[mi];
+    var isLastModel = mi === models.length - 1;
+    if (isDailyExhausted_(model) && !isLastModel) {
+      attempts.push({ model: model, code: 429, kind: 'skip' });
+      console.log('Gemini（' + model + '）最近回報每日額度用完，直接跳過改用備援');
+      continue;
+    }
+    var tweak = {};
+    var parseRetried = false, serverRetried = false, contentTries = 0;
+    var switchModel = false;
+    while (contentTries < 2) {
+      var r = geminiRequest_(model, parts, tweak, budget);
+
+      if (r.code === 429) {
+        var e429 = parseGeminiError_(r.body);
+        var kind = e429.quotaKind || 'quota'; // 沒有 quotaId 時不亂猜是每分鐘還是每天
+        if (kind === 'day') markDailyExhausted_(model);
+        attempts.push({ model: model, code: 429, kind: kind, err: e429, retrySec: e429.retrySec });
+        console.log('Gemini（' + model + '）429 ' + kind + '：' + redactKey_(r.body).slice(0, 600));
+        switchModel = true; break; // 不在同一個模型重試
+      }
+      if (r.code >= 500) {
+        if (!serverRetried) {
+          serverRetried = true;
+          console.log('Gemini（' + model + '）' + r.code + '，等 1.5 秒重試一次');
+          sleep_(1500);
+          continue;
+        }
+        attempts.push({ model: model, code: r.code, kind: 'server', err: parseGeminiError_(r.body) });
+        switchModel = true; break;
+      }
+      if (r.code === 404) {
+        attempts.push({ model: model, code: 404, kind: 'notfound', err: parseGeminiError_(r.body) });
+        switchModel = true; break;
+      }
+      if (r.code === 400 && /api[_ ]?key not valid|API_KEY_INVALID|API key expired/i.test(r.body || '')) {
+        attempts.push({ model: model, code: 400, kind: 'client', err: parseGeminiError_(r.body) });
+        throw new Error(geminiErrorText_(attempts));
+      }
+      if (r.code === 400) {
+        // 參數不相容（已在 geminiRequest_ 內調整重試過仍失敗）：換備援模型試試；不是額度問題
+        attempts.push({ model: model, code: 400, kind: 'badrequest', err: parseGeminiError_(r.body) });
+        switchModel = true; break;
+      }
+      if (r.code !== 200) {
+        // 401／403 等：key 或權限問題，換模型也沒用
+        attempts.push({ model: model, code: r.code, kind: 'client', err: parseGeminiError_(r.body) });
+        throw new Error(geminiErrorText_(attempts));
+      }
+
+      contentTries++;
+      var info;
+      try { info = geminiText_(JSON.parse(r.body)); } catch (e) { info = { text: '', finishReason: '', blockReason: '' }; }
+      console.log('Gemini（' + model + '）第 ' + contentTries + ' 次，finishReason=' + (info.finishReason || '（無）') +
+        '，回傳長度=' + info.text.length + '，到目前 ' + Math.round((Date.now() - t0) / 1000) + ' 秒\n原始回傳：\n' + info.text.slice(0, 20000));
+
+      if (/MAX_TOKENS/.test(info.finishReason)) {
+        throw new Error('菜單品項太多，AI 的回答被截斷了。請把菜單分成上下兩半各拍一張，分別辨識後再合併，或手動補上品項' +
+          (info.text.trim() ? '（AI 回傳片段：「' + snippet_(info.text, 60) + '」）' : ''));
+      }
+      if (!info.text.trim()) {
+        var why = info.blockReason || info.finishReason;
+        throw new Error('AI 沒有回傳結果' + (why ? '（' + why + '）' : '') + '，照片可能不清楚，請重拍或手動輸入品項');
+      }
+      try {
+        var parsed = parseGeminiJson_(info.text);
+        if (parsed.items.length) return parsed;
+        throw new Error('AI 沒有在照片裡找到品項，請確認照片拍到菜單，或手動輸入品項');
+      } catch (e) {
+        if (e.parseFailed && retryOnParse && !parseRetried) { parseRetried = true; continue; }
+        throw e;
+      }
+    }
+    if (!switchModel) break;
+  }
+  throw new Error(geminiErrorText_(attempts.length ? attempts : [{ model: models[0], code: 0, kind: 'client' }]));
+}
+
+/** 診斷：對每個設定的模型各做一次最小的純文字呼叫，回傳狀態與 Google 原始訊息（key 已遮蔽） */
+function geminiDiag_() {
+  var key = prop_('GEMINI_API_KEY', '');
+  var models = geminiModels_();
+  var out = { ok: true, keyConfigured: !!key, keyTail: key ? '…' + key.slice(-4) : '', configuredModel: prop_('GEMINI_MODEL', '') || '（未設定，用預設 ' + GEMINI_DEFAULT_MODEL + '）',
+    configuredFallback: prop_('GEMINI_FALLBACK_MODEL', '') || '（未設定，用預設 ' + GEMINI_DEFAULT_FALLBACK + '）', results: [] };
+  models.forEach(function (model) {
+    var budget = { calls: 0 };
+    var r;
+    try {
+      r = geminiRequest_(model, [{ text: '請只回覆 OK 兩個字母。' }], { textOnly: true }, budget);
+    } catch (e) {
+      out.results.push({ model: model, error: redactKey_(String(e.message || e)) });
+      return;
+    }
+    var item = { model: model, httpStatus: r.code, calls: budget.calls, dailyExhaustedRecently: isDailyExhausted_(model) };
+    if (r.code === 200) {
+      var info;
+      try { info = geminiText_(JSON.parse(r.body)); } catch (e) { info = { text: '' }; }
+      item.reply = snippet_(info.text, 60);
+      try { item.modelVersion = JSON.parse(r.body).modelVersion || ''; } catch (e) {}
+    } else {
+      var pe = parseGeminiError_(r.body);
+      item.googleStatus = pe.status;
+      item.googleMessage = redactKey_(pe.message);
+      item.quotaIds = pe.quotaIds;
+      item.quotaKind = pe.quotaKind;
+      item.retrySec = pe.retrySec;
+    }
+    out.results.push(item);
+  });
+  return out;
+}
+
+function apiPublishMenu_(user, req) {
+  var items = normalizeItems_(req.items);
+  if (!items.length) throw new Error('菜單至少要有一個品項');
+  if (items.length > 200) throw new Error('品項太多了（最多 200 個）');
+  var store = cleanText_(req.store, 40);
+  if (!store) throw new Error('請填店名');
+  var cutoff = parseCutoff_(req.cutoff);
+  if (cutoff <= Date.now()) throw new Error('截止時間要晚於現在');
+  var menu = {
+    menuId: 'm' + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36), createdAt: Date.now(), store: store,
+    phone: cleanText_(req.phone, 30), cutoff: cutoff, status: 'open', items: items,
+    createdBy: user.userId, note: cleanText_(req.note, 100)
+  };
+  withLock_(function () {
+    sheet_(SHEET_MENUS, MENU_HEADERS).appendRow([
+      menu.menuId, menu.createdAt, menu.store, menu.phone, menu.cutoff, menu.status,
+      JSON.stringify(menu.items), menu.createdBy, menu.note
+    ]);
+    dropCache_(RECENT_MENUS_KEY_);
+  });
+  var push = null;
+  if (req.pushGroupId) push = pushMenuTo_(String(req.pushGroupId), menu);
+  return { ok: true, menu: publicMenu_(menu, Date.now()), push: push, liffUrl: liffUrl_(menu.menuId) };
+}
+
+function apiPushMenu_(req) {
+  var m = menuById_(req.menuId);
+  if (!m) throw new Error('目前沒有菜單');
+  if (!req.groupId) throw new Error('請選擇群組');
+  return { ok: true, push: pushMenuTo_(String(req.groupId), m) };
+}
+
+function apiSetStatus_(req, status) {
+  return withLock_(function () {
+    var m = menuById_(req.menuId, true);
+    if (!m) throw new Error('找不到菜單');
+    var sh = sheet_(SHEET_MENUS, MENU_HEADERS);
+    if (status === 'open') {
+      var cutoff = req.cutoff ? parseCutoff_(req.cutoff) : m.cutoff;
+      if (cutoff <= Date.now()) throw new Error('重新開放時，請設定一個晚於現在的截止時間');
+      m.cutoff = cutoff;
+    }
+    m.status = status;
+    // cutoff、status 是相鄰兩欄，一次寫入
+    sh.getRange(m._row, MENU_HEADERS.indexOf('cutoff') + 1, 1, 2).setValues([[m.cutoff, m.status]]);
+    dropCache_(RECENT_MENUS_KEY_);
+    return { ok: true, menu: publicMenu_(m, Date.now()) };
+  });
+}
+
+function summaryFor_(m) {
+  var orders = ordersFor_(m.menuId);
+  var s = computeSummary_(m.items, orders);
+  return { summary: s, callText: buildCallText_(m, s) };
+}
+
+function apiGetSummary_(req) {
+  var m = menuById_(req.menuId);
+  if (!m) return { ok: true, menu: null };
+  var r = summaryFor_(m);
+  return { ok: true, menu: publicMenu_(m, Date.now()), summary: r.summary, callText: r.callText };
+}
+
+function apiSetPaid_(req) {
+  return withLock_(function () {
+    var o = ordersFor_(req.menuId).filter(function (x) { return x.userId === String(req.userId); })[0];
+    if (!o) throw new Error('找不到這個人的訂單');
+    var sh = sheet_(SHEET_ORDERS, ORDER_HEADERS);
+    var paid = !!req.paid;
+    // paid、claimedAt、confirmedAt 三欄相鄰，一次寫入
+    sh.getRange(o._row, ORDER_HEADERS.indexOf('paid') + 1, 1, 3).setValues([[paid, o.claimedAt || '', paid ? Date.now() : '']]);
+    return { ok: true, payStatus: paid ? 'confirmed' : (o.claimedAt ? 'claimed' : 'unpaid') };
+  });
+}
+
+function apiListMenus_() {
+  var now = Date.now();
+  var menus = recentMenus_().slice().sort(function (a, b) { return b.createdAt - a.createdAt; }).slice(0, 15);
+  return {
+    ok: true,
+    menus: menus.map(function (m) {
+      return { menuId: m.menuId, store: m.store, cutoff: m.cutoff, cutoffText: formatTime_(m.cutoff), open: menuIsOpen_(m, now) };
+    })
+  };
+}
+
+function apiListGroups_() {
+  var groups = readRows_(SHEET_GROUPS, GROUP_HEADERS).filter(function (g) { return g.groupId; });
+  var token = prop_('LINE_CHANNEL_ACCESS_TOKEN', '');
+  return {
+    ok: true,
+    groups: groups.map(function (g) {
+      var nk = 'gname_' + g.groupId;
+      var name = CacheService.getScriptCache().get(nk) || '';
+      if (!name && token) {
+        try {
+          var res = UrlFetchApp.fetch('https://api.line.me/v2/bot/group/' + encodeURIComponent(g.groupId) + '/summary', {
+            headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true
+          });
+          if (res.getResponseCode() === 200) name = JSON.parse(res.getContentText()).groupName || '';
+          if (name) CacheService.getScriptCache().put(nk, name, 21600); // 群組名稱記 6 小時，不用每次問 LINE
+        } catch (e) {}
+      }
+      return { groupId: String(g.groupId), name: name || ('群組 ' + String(g.groupId).slice(-6)), lastSeen: Number(g.lastSeen) || 0 };
+    })
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* LINE Webhook                                                        */
+/* ------------------------------------------------------------------ */
+
+function handleWebhook_(body) {
+  var dest = prop_('BOT_DESTINATION', '');
+  if (dest && body.destination !== dest) return;
+  body.events.forEach(function (ev) {
+    try { handleEvent_(ev); } catch (err) { console.error(err); }
+  });
+}
+
+var HELP_TEXT = [
+  '🍱 午餐點餐小幫手',
+  '・今日菜單：取得點餐連結（同時開好幾份菜單時會全部列出，例如便當＋飲料）',
+  '・我的ID：查詢你的 LINE userId（設定管理員用）',
+  '・統計：看今天每份菜單的點餐統計（限管理員）'
+].join('\n');
+
+function handleEvent_(ev) {
+  var src = ev.source || {};
+  if (src.type === 'group' && src.groupId) rememberGroup_(src.groupId);
+
+  if (ev.type === 'join') {
+    return reply_(ev.replyToken, [textMsg_('大家好！我是午餐點餐小幫手 🍱\n\n' + HELP_TEXT)]);
+  }
+  if (ev.type === 'follow') {
+    return reply_(ev.replyToken, [textMsg_('謝謝加我好友！\n\n' + HELP_TEXT)]);
+  }
+  if (ev.type !== 'message' || !ev.message || ev.message.type !== 'text') return;
+
+  var t = String(ev.message.text || '').trim();
+  var tl = t.replace(/\s+/g, '').toLowerCase();
+
+  if (tl === '我的id' || tl === 'myid') {
+    var msg = '你的 userId：\n' + (src.userId || '（讀不到，請先加機器人好友再試一次）');
+    if (src.type === 'group') msg += '\n\n這個群組的 groupId：\n' + src.groupId;
+    return reply_(ev.replyToken, [textMsg_(msg)]);
+  }
+  if (tl === '今日菜單' || tl === '今天菜單' || tl === '點餐' || tl === '菜單') {
+    var now = Date.now();
+    var openMenus = activeMenus_(recentMenus_(), now).filter(function (x) { return menuIsOpen_(x, now); });
+    if (!openMenus.length) {
+      var m = currentMenu_();
+      return reply_(ev.replyToken, [textMsg_(m ? '今天的「' + m.store + '」已經截止囉。' : '今天還沒有發布菜單喔。')]);
+    }
+    return reply_(ev.replyToken, [menusFlex_(openMenus)]);
+  }
+  if (tl === '統計') {
+    if (!isAdmin_(src.userId)) return reply_(ev.replyToken, [textMsg_('只有管理員可以看統計喔。')]);
+    var act = activeMenus_(recentMenus_(), Date.now());
+    if (!act.length) return reply_(ev.replyToken, [textMsg_('還沒有任何菜單。')]);
+    // 每份菜單一則訊息（LINE 一次回覆最多 5 則）
+    return reply_(ev.replyToken, act.slice(0, 5).map(function (cm) {
+      var r = summaryFor_(cm);
+      return textMsg_(buildStatsText_(cm, r.summary, menuIsOpen_(cm, Date.now())));
+    }));
+  }
+  if (tl === '說明' || tl === 'help' || tl === '指令') {
+    return reply_(ev.replyToken, [textMsg_(HELP_TEXT)]);
+  }
+  // 其他訊息不回應，避免在群組裡吵到大家
+}
+
+function rememberGroup_(groupId) {
+  var cache = CacheService.getScriptCache();
+  if (cache.get('g_' + groupId)) return; // 6 小時內記過就跳過，減少讀寫試算表
+  cache.put('g_' + groupId, '1', 21600);
+  withLock_(function () {
+    var sh = sheet_(SHEET_GROUPS, GROUP_HEADERS);
+    var rows = readRows_(SHEET_GROUPS, GROUP_HEADERS);
+    var now = Date.now();
+    var found = rows.filter(function (r) { return String(r.groupId) === groupId; })[0];
+    if (found) sh.getRange(found._row, 3).setValue(now);
+    else sh.appendRow([groupId, now, now]);
+  });
+}
+
+function liffUrl_(menuId) {
+  return 'https://liff.line.me/' + prop_('LIFF_ID', '') + (menuId ? '?menu=' + encodeURIComponent(menuId) : '');
+}
+
+function textMsg_(text) {
+  return { type: 'text', text: String(text).slice(0, 5000) };
+}
+
+/** 好幾份菜單：一則可以左右滑的訊息（carousel），每份一張卡片 */
+function menusFlex_(menus) {
+  if (menus.length === 1) return menuFlex_(menus[0]);
+  return {
+    type: 'flex',
+    altText: '🍱 今天有 ' + menus.length + ' 份菜單：' + menus.map(function (m) { return m.store; }).join('、') + '，點這裡點餐',
+    contents: { type: 'carousel', contents: menus.slice(0, 12).map(function (m) { return menuFlex_(m).contents; }) }
+  };
+}
+
+function menuFlex_(m) {
+  var mains = (m.items || []).filter(function (it) { return !isAddonItem_(it); });
+  var preview = mains.slice(0, 6).map(function (it) {
+    return {
+      type: 'box', layout: 'horizontal', contents: [
+        { type: 'text', text: it.name, size: 'sm', color: '#333333', flex: 4, wrap: true },
+        { type: 'text', text: it.price === null ? '—' : '$' + it.price, size: 'sm', color: '#888888', flex: 1, align: 'end' }
+      ]
+    };
+  });
+  if (mains.length > 6) preview.push({ type: 'text', text: '…等 ' + mains.length + ' 項', size: 'xs', color: '#999999' });
+  return {
+    type: 'flex',
+    altText: '🍱 今日午餐：' + m.store + '，' + formatTime_(m.cutoff) + ' 截止，點這裡點餐',
+    contents: {
+      type: 'bubble',
+      body: {
+        type: 'box', layout: 'vertical', spacing: 'sm', contents: [
+          { type: 'text', text: '🍱 今日午餐', weight: 'bold', color: '#06C755', size: 'sm' },
+          { type: 'text', text: m.store, weight: 'bold', size: 'xl', wrap: true },
+          { type: 'text', text: '⏰ ' + formatTime_(m.cutoff) + ' 截止', size: 'sm', color: '#E5533D' },
+          { type: 'separator', margin: 'md' },
+          { type: 'box', layout: 'vertical', margin: 'md', spacing: 'xs', contents: preview.length ? preview : [{ type: 'text', text: '（無品項）', size: 'sm' }] }
+        ]
+      },
+      footer: {
+        type: 'box', layout: 'vertical', contents: [
+          { type: 'button', style: 'primary', color: '#06C755', action: { type: 'uri', label: '我要點餐', uri: liffUrl_(m.menuId) } }
+        ]
+      }
+    }
+  };
+}
+
+function lineApi_(path, payload) {
+  var token = prop_('LINE_CHANNEL_ACCESS_TOKEN', '');
+  if (!token) throw new Error('後端還沒設定 LINE_CHANNEL_ACCESS_TOKEN');
+  var res = UrlFetchApp.fetch('https://api.line.me/v2/bot/message/' + path, {
+    method: 'post', contentType: 'application/json', payload: JSON.stringify(payload),
+    headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true
+  });
+  return { code: res.getResponseCode(), body: res.getContentText() };
+}
+
+function reply_(replyToken, messages) {
+  if (!replyToken) return null;
+  var r = lineApi_('reply', { replyToken: replyToken, messages: messages });
+  if (r.code !== 200) console.warn('reply failed', r.code, r.body);
+  return r;
+}
+
+function pushMenuTo_(groupId, m) {
+  var r = lineApi_('push', { to: groupId, messages: [menuFlex_(m)] });
+  if (r.code === 429) return { ok: false, error: '本月免費推播額度已用完。請在群組輸入「今日菜單」（回覆不用錢），或用「分享」按鈕。' };
+  if (r.code !== 200) return { ok: false, error: '推播失敗（' + r.code + '）：' + r.body.slice(0, 200) };
+  return { ok: true };
+}
+
+/* ------------------------------------------------------------------ */
+/* 在 Apps Script 編輯器手動執行的小工具                                */
+/* ------------------------------------------------------------------ */
+
+/** 第一次使用：建立三個工作表 */
+function setupSheets() {
+  sheet_(SHEET_MENUS, MENU_HEADERS);
+  sheet_(SHEET_ORDERS, ORDER_HEADERS);
+  sheet_(SHEET_GROUPS, GROUP_HEADERS);
+  var def = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('工作表1') || SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Sheet1');
+  if (def && SpreadsheetApp.getActiveSpreadsheet().getSheets().length > 3) SpreadsheetApp.getActiveSpreadsheet().deleteSheet(def);
+  console.log('工作表建立完成');
+}
+
+/** 產生 Webhook 密語，存到 WEBHOOK_KEY */
+function generateWebhookKey() {
+  var key = Utilities.getUuid().replace(/-/g, '');
+  PropertiesService.getScriptProperties().setProperty('WEBHOOK_KEY', key);
+  console.log('WEBHOOK_KEY 已設定。部署後，LINE 的 Webhook URL 填：\n<你的網頁應用程式網址>?key=' + key);
+}
+
+/** 檢查設定有沒有漏 */
+function checkConfig() {
+  var need = ['LINE_CHANNEL_ACCESS_TOKEN', 'LINE_CHANNEL_SECRET', 'LIFF_ID', 'GEMINI_API_KEY', 'ADMIN_USER_IDS', 'WEBHOOK_KEY'];
+  need.forEach(function (k) {
+    console.log((prop_(k, '') ? '✅ ' : '❌ 缺少 ') + k);
+  });
+  console.log('LINE Login channel ID（從 LIFF_ID 取得）：' + (loginChannelId_() || '（無）'));
+  console.log('Gemini 模型：' + prop_('GEMINI_MODEL', 'gemini-flash-latest'));
+  var token = prop_('LINE_CHANNEL_ACCESS_TOKEN', '');
+  if (token) {
+    var res = UrlFetchApp.fetch('https://api.line.me/v2/bot/info', { headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true });
+    if (res.getResponseCode() === 200) {
+      var info = JSON.parse(res.getContentText());
+      console.log('LINE Bot 連線：✅ ' + info.displayName + '\nBot userId（BOT_DESTINATION 可以填這個）：' + info.userId);
+    } else {
+      console.log('LINE Bot 連線：❌ ' + res.getResponseCode() + '（Channel access token 可能貼錯）');
+    }
+    var q = UrlFetchApp.fetch('https://api.line.me/v2/bot/message/quota/consumption', { headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true });
+    if (q.getResponseCode() === 200) console.log('本月已用推播則數：' + JSON.parse(q.getContentText()).totalUsage);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 常用店家（Stores 工作表，第一次用到時自動建立，不用重新執行 setupSheets）  */
+/* ------------------------------------------------------------------ */
+
+var SHEET_STORES = 'Stores';
+var STORE_HEADERS = ['storeId', 'name', 'phone', 'itemsJson', 'createdAt', 'updatedAt'];
+
+var STORES_KEY_ = 'stores_v1';
+function allStores_(fresh) {
+  var key = verKey_(STORES_KEY_);
+  if (!fresh) { var hit = cacheGetJson_(key); if (hit) return hit; }
+  var list = readStores_();
+  cachePutJson_(key, list, 600);
+  return list;
+}
+function readStores_() {
+  return readRows_(SHEET_STORES, STORE_HEADERS).filter(function (r) { return r.storeId; }).map(function (r) {
+    var items = [];
+    try { items = JSON.parse(r.itemsJson || '[]'); } catch (e) {}
+    return {
+      storeId: String(r.storeId), name: String(r.name || ''), phone: String(r.phone || ''), items: items,
+      createdAt: Number(r.createdAt) || 0, updatedAt: Number(r.updatedAt) || 0, _row: r._row
+    };
+  });
+}
+
+function publicStore_(s) {
+  return {
+    storeId: s.storeId, name: s.name, phone: s.phone, items: s.items,
+    itemCount: s.items.length, updatedAt: s.updatedAt, updatedText: formatTime_(s.updatedAt)
+  };
+}
+
+function sameName_(a, b) {
+  return cleanText_(a).toLowerCase() === cleanText_(b).toLowerCase();
+}
+
+function storesSorted_(list) {
+  return list.slice().sort(function (a, b) { return b.updatedAt - a.updatedAt; }).map(publicStore_);
+}
+function apiListStores_() {
+  return { ok: true, stores: storesSorted_(allStores_()) };
+}
+
+/**
+ * 儲存店家。
+ * - 有 storeId → 更新那家
+ * - 沒有 storeId → 同名的店家存在就更新它，否則新增
+ * mode（只有從照片重新辨識時用）：
+ *   replace（預設）整份換成新的品項
+ *   merge 新品項加在後面；同名品項（不分大小寫）用新的價格、分類、規格覆蓋
+ */
+function apiSaveStore_(req) {
+  var name = cleanText_(req.name, 40);
+  if (!name) throw new Error('請填店名');
+  var items = normalizeItems_(req.items);
+  if (!items.length) throw new Error('店家至少要有一個品項');
+  if (items.length > 200) throw new Error('品項太多了（最多 200 個）');
+  var phone = cleanText_(req.phone, 30);
+  return withLock_(function () {
+    var stores = allStores_(true);
+    var target = null;
+    if (req.storeId) {
+      target = stores.filter(function (s) { return s.storeId === String(req.storeId); })[0];
+      if (!target) throw new Error('找不到這個店家，可能已被刪除');
+      var dup = stores.filter(function (s) { return s.storeId !== target.storeId && sameName_(s.name, name); })[0];
+      if (dup) throw new Error('已經有一家叫「' + name + '」的店家了');
+    } else {
+      target = stores.filter(function (s) { return sameName_(s.name, name); })[0] || null;
+    }
+    var now = Date.now();
+    var sh = sheet_(SHEET_STORES, STORE_HEADERS);
+    if (target && req.mode === 'merge') {
+      var merged = target.items.map(function (it) { return it; });
+      items.forEach(function (n) {
+        var idx = -1;
+        merged.forEach(function (o, i) { if (sameName_(o.name, n.name)) idx = i; });
+        if (idx >= 0) merged[idx] = { name: n.name, price: n.price, category: n.category || merged[idx].category, options: n.options, isDrink: typeof n.isDrink === 'boolean' ? n.isDrink : merged[idx].isDrink, isAddon: typeof n.isAddon === 'boolean' ? n.isAddon : merged[idx].isAddon };
+        else merged.push(n);
+      });
+      items = normalizeItems_(merged);
+    }
+    if (target) {
+      // 從照片重新辨識時，照片上沒有電話就保留原本的電話
+      var newPhone = (!phone && req.keepPhoneIfEmpty) ? target.phone : phone;
+      var row = [target.storeId, name, newPhone, JSON.stringify(items), target.createdAt || now, now];
+      sh.getRange(target._row, 1, 1, row.length).setValues([row]);
+      var tIdx = stores.indexOf(target);
+      target = { storeId: target.storeId, name: name, phone: row[2], items: items, createdAt: row[4], updatedAt: now, _row: target._row };
+      stores[tIdx] = target;
+      dropCache_(STORES_KEY_);
+      // 回傳整份清單，網頁不用再呼叫一次 listStores
+      return { ok: true, store: publicStore_(target), created: false, stores: storesSorted_(stores) };
+    }
+    var id = 's' + now.toString(36) + Math.floor(Math.random() * 1296).toString(36);
+    sh.appendRow([id, name, phone, JSON.stringify(items), now, now]);
+    dropCache_(STORES_KEY_);
+    var created = { storeId: id, name: name, phone: phone, items: items, createdAt: now, updatedAt: now };
+    return { ok: true, store: publicStore_(created), created: true, stores: storesSorted_(stores.concat([created])) };
+  });
+}
+
+function apiDeleteStore_(req) {
+  return withLock_(function () {
+    var s = allStores_(true).filter(function (x) { return x.storeId === String(req.storeId); })[0];
+    if (!s) throw new Error('找不到這個店家');
+    sheet_(SHEET_STORES, STORE_HEADERS).deleteRow(s._row);
+    dropCache_(STORES_KEY_);
+    return { ok: true };
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* 付款：收款方式（Payments 工作表）與「我付了」                          */
+/* ------------------------------------------------------------------ */
+/**
+ * 收款方式的圖片直接存在試算表（不用 Google Drive，所以不需要額外授權）。
+ * 一格最多 50000 字，所以一張圖切成最多 3 段放在 img1～img3；每段前面加一個 x，避免試算表把全是數字的段落轉成數字。
+ */
+
+var SHEET_PAYS = 'Payments';
+var PAY_HEADERS = ['payId', 'label', 'note', 'createdAt', 'updatedAt', 'img1', 'img2', 'img3'];
+
+function payImageFromRow_(r) {
+  var out = '';
+  ['img1', 'img2', 'img3'].forEach(function (k) {
+    var v = r[k];
+    if (v === '' || v === null || v === undefined) return;
+    out += String(v).slice(1);
+  });
+  return out;
+}
+
+function allPayMethods_() {
+  return readRows_(SHEET_PAYS, PAY_HEADERS).filter(function (r) { return r.payId; }).map(function (r) {
+    return {
+      payId: String(r.payId), label: String(r.label || ''), note: String(r.note || ''), image: payImageFromRow_(r),
+      createdAt: Number(r.createdAt) || 0, updatedAt: Number(r.updatedAt) || 0, _row: r._row
+    };
+  }).sort(function (a, b) { return a.createdAt - b.createdAt; });
+}
+
+function publicPay_(m) {
+  return { payId: m.payId, label: m.label, note: m.note, image: m.image, updatedAt: m.updatedAt };
+}
+
+function apiGetPayInfo_() {
+  return { ok: true, methods: allPayMethods_().map(publicPay_) };
+}
+
+function payImageCells_(dataUrl) {
+  var chunks = dataUrl ? splitChunks_(dataUrl, PAY_IMAGE_CHUNK) : [];
+  var cells = [];
+  for (var i = 0; i < PAY_IMAGE_MAX_CHUNKS; i++) cells.push(chunks[i] ? 'x' + chunks[i] : '');
+  return cells;
+}
+
+/**
+ * 新增或修改收款方式。
+ * req: { payId?, label, note, imageData?（data URL）, removeImage? }
+ * 修改時沒給 imageData 就保留原本的圖片。至少要有圖片或備註其中一個。
+ */
+function apiSavePayMethod_(req) {
+  var info = cleanPayInput_(req);
+  var newImage = req.imageData ? validatePayImage_(req.imageData) : '';
+  return withLock_(function () {
+    var list = allPayMethods_();
+    var target = null;
+    if (req.payId) {
+      target = list.filter(function (m) { return m.payId === String(req.payId); })[0];
+      if (!target) throw new Error('找不到這個收款方式，可能已被刪除');
+    } else if (list.length >= PAY_MAX_METHODS) {
+      throw new Error('收款方式最多 ' + PAY_MAX_METHODS + ' 個，請先刪除不用的');
+    }
+    var image = newImage || (target && !req.removeImage ? target.image : '');
+    if (!image && !info.note) throw new Error('請至少上傳一張收款圖片，或填寫備註（例如銀行帳號）');
+    var now = Date.now();
+    var sh = sheet_(SHEET_PAYS, PAY_HEADERS);
+    var cells = payImageCells_(image);
+    if (target) {
+      var row = [target.payId, info.label, info.note, target.createdAt || now, now].concat(cells);
+      sh.getRange(target._row, 1, 1, row.length).setValues([row]);
+      return { ok: true, methods: allPayMethods_().map(publicPay_) };
+    }
+    var id = 'p' + now.toString(36) + Math.floor(Math.random() * 1296).toString(36);
+    sh.appendRow([id, info.label, info.note, now, now].concat(cells));
+    return { ok: true, methods: allPayMethods_().map(publicPay_) };
+  });
+}
+
+function apiDeletePayMethod_(req) {
+  return withLock_(function () {
+    var m = allPayMethods_().filter(function (x) { return x.payId === String(req.payId); })[0];
+    if (!m) throw new Error('找不到這個收款方式');
+    sheet_(SHEET_PAYS, PAY_HEADERS).deleteRow(m._row);
+    return { ok: true, methods: allPayMethods_().map(publicPay_) };
+  });
+}
+
+/** 本人按「我付了」或取消。已被管理員確認的，不能自己取消。req: { menuId, claimed: true/false } */
+function apiClaimPaid_(user, req) {
+  return withLock_(function () {
+    var m = menuById_(req.menuId);
+    if (!m) throw new Error('找不到菜單');
+    var o = ordersFor_(m.menuId).filter(function (x) { return x.userId === user.userId; })[0];
+    if (!o) throw new Error('你在這份菜單還沒有訂單');
+    var sh = sheet_(SHEET_ORDERS, ORDER_HEADERS);
+    var col = ORDER_HEADERS.indexOf('claimedAt') + 1;
+    if (req.claimed === false) {
+      if (o.paid) throw new Error('管理員已經確認收款了，不能取消。有問題請直接找管理員。');
+      sh.getRange(o._row, col).setValue('');
+      o.claimedAt = 0;
+    } else if (!o.paid && !o.claimedAt) {
+      o.claimedAt = Date.now();
+      sh.getRange(o._row, col).setValue(o.claimedAt);
+    }
+    return { ok: true, myOrder: myOrderView_(o) };
+  });
+}

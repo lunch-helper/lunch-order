@@ -1,0 +1,219 @@
+const test = require('node:test');
+const assert = require('node:assert');
+const { makeGas } = require('./gas-mock');
+const { loadBackend, loadCore } = require('./load');
+const C = loadCore();
+
+const LOGIN_CH = '2001234567';
+const USERS = { tokAdmin: { userId: 'Uadmin', displayName: '柏全' }, tokA: { userId: 'Ua', displayName: '小美' }, tokB: { userId: 'Ub', displayName: '阿明' } };
+
+function setup(preSheets) {
+  const gas = makeGas({
+    props: { LIFF_ID: LOGIN_CH + '-AbCdEf', LINE_CHANNEL_ACCESS_TOKEN: 'bot', GEMINI_API_KEY: 'g', ADMIN_USER_IDS: 'Uadmin', WEBHOOK_KEY: 'k' },
+    fetchHandler(url, opts) {
+      if (url.includes('oauth2/v2.1/verify')) return [200, { client_id: LOGIN_CH, expires_in: 3600 }];
+      if (url.endsWith('/v2/profile')) return [200, USERS[opts.headers.Authorization.replace('Bearer ', '')]];
+      throw new Error('unexpected ' + url);
+    }
+  });
+  if (preSheets) preSheets(gas);
+  const ctx = loadBackend(gas.globals);
+  const api = (token, action, data) => JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify(Object.assign({ action, accessToken: token }, data || {})) }, parameter: {} }).content);
+  return { gas, api };
+}
+const future = () => new Date(Date.now() + 8 * 3600e3 + 60 * 60000).toISOString().slice(0, 16);
+// 約 70KB 的假圖片（base64 字元）
+const bigImage = (n) => 'data:image/jpeg;base64,' + 'QUJD'.repeat(Math.ceil(n / 4)).slice(0, n);
+
+test('Core：付款狀態、圖片驗證、分段、備註整理', () => {
+  assert.strictEqual(C.payStatusOf_({ paid: true }), 'confirmed');
+  assert.strictEqual(C.payStatusOf_({ paid: 'TRUE' }), 'confirmed');
+  assert.strictEqual(C.payStatusOf_({ paid: false, claimedAt: 123 }), 'claimed');
+  assert.strictEqual(C.payStatusOf_({ paid: false }), 'unpaid');
+  assert.strictEqual(C.payStatusOf_({ paid: true, claimedAt: 5 }), 'confirmed', '已確認優先');
+  assert.ok(C.validatePayImage_('data:image/png;base64,iVBORw0KGgo='));
+  assert.throws(() => C.validatePayImage_('data:text/html;base64,AAAA'), /圖片格式/);
+  assert.throws(() => C.validatePayImage_('javascript:alert(1)'), /圖片格式/);
+  assert.throws(() => C.validatePayImage_('data:image/png;base64,<script>'), /圖片格式/);
+  assert.throws(() => C.validatePayImage_(bigImage(140000)), /太大/);
+  assert.deepStrictEqual(C.splitChunks_('abcdefg', 3), ['abc', 'def', 'g']);
+  assert.throws(() => C.cleanPayInput_({ label: '  ' }), /名稱/);
+  assert.deepStrictEqual(C.cleanPayInput_({ label: ' 街口  ', note: ' 玉山 808 \r\n\n 1234-5678 ' }), { label: '街口', note: '玉山 808\n1234-5678' });
+});
+
+const items = C.normalizeItems_([{ name: 'A', price: 100 }]);
+function ord(uid, name, paid, claimedAt) { return { userId: uid, name, lines: C.sanitizeLines_([{ itemId: 'i1', qty: 1 }], items).lines, paid, claimedAt, updatedAt: 1 }; }
+
+test('Core：統計的三種付款狀態、金額、分享名單', () => {
+  const s = C.computeSummary_(items, [ord('U1', '小美', true, 0), ord('U2', '阿明', false, 999), ord('U3', '佳玲', false, 0), ord('U4', '志豪', false, 0)]);
+  assert.deepStrictEqual(s.people.map(p => p.payStatus), ['confirmed', 'claimed', 'unpaid', 'unpaid']);
+  assert.strictEqual(s.grandTotal, 400);
+  assert.strictEqual(s.confirmedTotal, 100);
+  assert.strictEqual(s.paidTotal, 100);
+  assert.strictEqual(s.claimedTotal, 100);
+  assert.strictEqual(s.noneTotal, 200);
+  assert.strictEqual(s.unpaidTotal, 300, '未確認 = 自稱已付 + 未付');
+  assert.strictEqual(s.paidCount, 1); assert.strictEqual(s.claimedCount, 1); assert.strictEqual(s.noneCount, 2);
+  const menu = { store: '好味便當', cutoff: Date.UTC(2026, 11, 9, 2, 30) };
+  const t = C.buildUnpaidText_(menu, s);
+  assert.match(t, /還沒付款（2 人）\n・佳玲 \$100\n・志豪 \$100/);
+  assert.match(t, /等我確認（1 人）\n・阿明 \$100/);
+  assert.doesNotMatch(t, /小美/);
+  const all = C.buildUnpaidText_(menu, C.computeSummary_(items, [ord('U1', '小美', true, 0)]));
+  assert.match(all, /大家都付清/);
+  assert.match(C.buildStatsText_(menu, s, false), /🟡 阿明/);
+});
+
+test('收款方式：只有管理員能改，使用者可以讀', () => {
+  const { api } = setup();
+  assert.match(api('tokA', 'savePayMethod', { label: 'LINE Pay', note: 'x' }).error, /只有管理員/);
+  assert.match(api('tokA', 'deletePayMethod', { payId: 'x' }).error, /只有管理員/);
+  assert.deepStrictEqual(api('tokA', 'getPayInfo').methods, []);
+});
+
+test('收款方式：存圖片（分段存進試算表、讀回來一模一樣）、編輯、刪除、數量上限', () => {
+  const { api, gas } = setup();
+  const img = bigImage(100000); // 要切成 3 段
+  const r = api('tokAdmin', 'savePayMethod', { label: 'LINE Pay', note: 'ID：abc', imageData: img });
+  assert.ok(r.ok, r.error);
+  assert.strictEqual(r.methods.length, 1);
+  assert.strictEqual(r.methods[0].image, img);
+  assert.ok(gas.sheets.Payments, '第一次儲存時自動建立 Payments 工作表');
+  const row = gas.sheets.Payments.data[1];
+  assert.ok(row.slice(5).every(c => typeof c === 'string' && c.length <= 45001), '每格不超過試算表上限');
+  assert.strictEqual(row[5][0], 'x');
+  // 使用者讀得到
+  assert.strictEqual(api('tokA', 'getPayInfo').methods[0].image, img);
+  // 編輯：不給圖片 → 保留
+  const payId = r.methods[0].payId;
+  let e = api('tokAdmin', 'savePayMethod', { payId, label: 'LINE Pay（柏全）', note: '備註改了' });
+  assert.strictEqual(e.methods[0].label, 'LINE Pay（柏全）');
+  assert.strictEqual(e.methods[0].image, img);
+  // 換成短圖片：舊的分段要清乾淨
+  e = api('tokAdmin', 'savePayMethod', { payId, label: 'LINE Pay', imageData: 'data:image/png;base64,iVBORw0KGgo=' });
+  assert.strictEqual(e.methods[0].image, 'data:image/png;base64,iVBORw0KGgo=');
+  assert.strictEqual(gas.sheets.Payments.data[1][6], '');
+  // 移除圖片：沒備註就不行，有備註可以
+  assert.match(api('tokAdmin', 'savePayMethod', { payId, label: 'LINE Pay', removeImage: true }).error, /至少/);
+  e = api('tokAdmin', 'savePayMethod', { payId, label: '銀行轉帳', note: '玉山 808\n1234', removeImage: true });
+  assert.strictEqual(e.methods[0].image, ''); assert.strictEqual(e.methods[0].note, '玉山 808\n1234');
+  // 驗證
+  assert.match(api('tokAdmin', 'savePayMethod', { label: 'x', imageData: 'data:text/html;base64,AAAA' }).error, /圖片格式/);
+  assert.match(api('tokAdmin', 'savePayMethod', { label: '', note: 'x' }).error, /名稱/);
+  assert.match(api('tokAdmin', 'savePayMethod', { payId: 'nope', label: 'x', note: 'y' }).error, /找不到/);
+  // 數量上限
+  for (let i = 0; i < 5; i++) assert.ok(api('tokAdmin', 'savePayMethod', { label: 'M' + i, note: 'n' }).ok);
+  assert.match(api('tokAdmin', 'savePayMethod', { label: '第七個', note: 'n' }).error, /最多 6 個/);
+  // 刪除
+  assert.strictEqual(api('tokAdmin', 'deletePayMethod', { payId }).methods.length, 5);
+  assert.match(api('tokAdmin', 'deletePayMethod', { payId }).error, /找不到/);
+});
+
+function publishAndOrder(api) {
+  const pub = api('tokAdmin', 'publishMenu', { store: '好味', cutoff: future(), items: [{ name: '雞腿飯', price: 110 }, { name: '紅茶', price: 25 }] });
+  const menuId = pub.menu.menuId;
+  api('tokA', 'saveOrder', { menuId, lines: [{ itemId: 'i1', qty: 1 }, { itemId: 'i2', qty: 1 }] });
+  api('tokB', 'saveOrder', { menuId, lines: [{ itemId: 'i1', qty: 2 }] });
+  return menuId;
+}
+
+test('我付了：自稱已付 → 可取消；管理員確認後不能取消；金額變動會重設', () => {
+  const { api } = setup();
+  const menuId = publishAndOrder(api);
+  assert.strictEqual(api('tokA', 'getMenu').myOrder.payStatus, 'unpaid');
+  const t0 = Date.now();
+  let r = api('tokA', 'claimPaid', { menuId });
+  assert.ok(r.ok, r.error);
+  assert.strictEqual(r.myOrder.payStatus, 'claimed');
+  assert.ok(r.myOrder.claimedAt >= t0);
+  const first = r.myOrder.claimedAt;
+  assert.strictEqual(api('tokA', 'claimPaid', { menuId }).myOrder.claimedAt, first, '重複按不會更新時間');
+  assert.strictEqual(api('tokA', 'getMenu').myOrder.payStatus, 'claimed');
+
+  // 管理員看到三種狀態與金額
+  let s = api('tokAdmin', 'getSummary', { menuId }).summary;
+  const byName = n => s.people.find(p => p.name === n);
+  assert.strictEqual(byName('小美').payStatus, 'claimed');
+  assert.strictEqual(byName('阿明').payStatus, 'unpaid');
+  assert.strictEqual(s.grandTotal, 355);
+  assert.strictEqual(s.claimedTotal, 135);
+  assert.strictEqual(s.noneTotal, 220);
+  assert.strictEqual(s.confirmedTotal, 0);
+
+  // 取消
+  r = api('tokA', 'claimPaid', { menuId, claimed: false });
+  assert.strictEqual(r.myOrder.payStatus, 'unpaid');
+  api('tokA', 'claimPaid', { menuId });
+
+  // 管理員確認 / 取消確認
+  r = api('tokAdmin', 'setPaid', { menuId, userId: 'Ua', paid: true });
+  assert.strictEqual(r.payStatus, 'confirmed');
+  s = api('tokAdmin', 'getSummary', { menuId }).summary;
+  assert.strictEqual(s.confirmedTotal, 135); assert.strictEqual(s.claimedTotal, 0); assert.strictEqual(s.unpaidTotal, 220);
+  assert.ok(s.people.find(p => p.name === '小美').confirmedAt > 0);
+  const mine = api('tokA', 'getMenu').myOrder;
+  assert.strictEqual(mine.payStatus, 'confirmed');
+  assert.match(api('tokA', 'claimPaid', { menuId, claimed: false }).error, /已經確認收款/);
+  assert.strictEqual(api('tokA', 'getMenu').myOrder.payStatus, 'confirmed');
+
+  r = api('tokAdmin', 'setPaid', { menuId, userId: 'Ua', paid: false });
+  assert.strictEqual(r.payStatus, 'claimed', '取消確認後回到「自稱已付」');
+  assert.strictEqual(api('tokA', 'getMenu').myOrder.payStatus, 'claimed');
+
+  // 改訂單金額 → 重設
+  api('tokA', 'saveOrder', { menuId, lines: [{ itemId: 'i1', qty: 1 }] });
+  assert.strictEqual(api('tokA', 'getMenu').myOrder.payStatus, 'unpaid');
+  // 不能替別人按
+  assert.match(api('tokA', 'claimPaid', { menuId: 'nope' }).error, /找不到/);
+  const c = setup(); const other = c.api('tokAdmin', 'publishMenu', { store: 'x', cutoff: future(), items: [{ name: 'a', price: 1 }] }).menu.menuId;
+  assert.match(c.api('tokB', 'claimPaid', { menuId: other }).error, /還沒有訂單/);
+});
+
+test('截止後仍可以按「我付了」', () => {
+  const { api, gas } = setup();
+  const menuId = publishAndOrder(api);
+  api('tokAdmin', 'closeMenu', { menuId });
+  assert.strictEqual(api('tokB', 'claimPaid', { menuId }).myOrder.payStatus, 'claimed');
+});
+
+test('向下相容：舊的 Orders 工作表（只有 7 欄）自動補欄位，舊訂單照常運作', () => {
+  const { api, gas } = setup(g => {
+    // 模擬舊版試算表：Menus 有一份菜單，Orders 只有舊的 7 個欄位，其中一人已勾選已付
+    const mk = (name) => { const ss = g.globals.SpreadsheetApp.getActiveSpreadsheet(); return ss.insertSheet(name); };
+    const menus = mk('Menus');
+    menus.appendRow(['menuId', 'createdAt', 'store', 'phone', 'cutoff', 'status', 'itemsJson', 'createdBy', 'note']);
+    menus.appendRow(['mold', Date.now() - 1000, '舊店', '', Date.now() + 3600e3, 'open', JSON.stringify([{ id: 'i1', name: '雞腿飯', price: 110, category: '', options: [] }]), 'Uadmin', '']);
+    const orders = mk('Orders');
+    orders.appendRow(['menuId', 'userId', 'displayName', 'linesJson', 'amount', 'updatedAt', 'paid']);
+    const line = [{ itemId: 'i1', name: '雞腿飯', option: '', unitPrice: 110, qty: 1, note: '', subtotal: 110 }];
+    orders.appendRow(['mold', 'Ua', '小美', JSON.stringify(line), 110, 5, true]);
+    orders.appendRow(['mold', 'Ub', '阿明', JSON.stringify(line), 110, 6, false]);
+    const stores = mk('Stores');
+    stores.appendRow(['storeId', 'name', 'phone', 'itemsJson', 'createdAt', 'updatedAt']);
+  });
+  // 舊資料的 paid=TRUE 當作「已確認」
+  let s = api('tokAdmin', 'getSummary', { menuId: 'mold' }).summary;
+  assert.deepStrictEqual(s.people.map(p => p.name + ':' + p.payStatus), ['小美:confirmed', '阿明:unpaid']);
+  assert.strictEqual(api('tokA', 'getMenu').myOrder.payStatus, 'confirmed');
+  // 阿明按「我付了」→ 第一次寫入時補上標題
+  const r = api('tokB', 'claimPaid', { menuId: 'mold' });
+  assert.ok(r.ok, r.error);
+  assert.deepStrictEqual(gas.sheets.Orders.data[0], ['menuId', 'userId', 'displayName', 'linesJson', 'amount', 'updatedAt', 'paid', 'claimedAt', 'confirmedAt']);
+  s = api('tokAdmin', 'getSummary', { menuId: 'mold' }).summary;
+  assert.deepStrictEqual(s.people.map(p => p.payStatus), ['confirmed', 'claimed']);
+  // 舊店家工作表不受影響
+  assert.deepStrictEqual(api('tokAdmin', 'listStores').stores, []);
+  assert.ok(api('tokAdmin', 'saveStore', { name: 'S', items: [{ name: 'a', price: 1 }] }).ok);
+  // 新訂單照常
+  assert.ok(api('tokA', 'saveOrder', { menuId: 'mold', lines: [{ itemId: 'i1', qty: 2 }] }).ok);
+  assert.strictEqual(api('tokA', 'getMenu').myOrder.payStatus, 'unpaid');
+});
+
+test('Webhook 統計文字含三種狀態', () => {
+  const { api, gas } = setup();
+  const menuId = publishAndOrder(api);
+  api('tokA', 'claimPaid', { menuId });
+  api('tokAdmin', 'setPaid', { menuId, userId: 'Ub', paid: true });
+  const s = api('tokAdmin', 'getSummary', { menuId });
+  assert.match(s.callText, /總金額 \$355/);
+});

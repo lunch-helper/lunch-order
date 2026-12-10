@@ -1,0 +1,78 @@
+// 簡易 Google Apps Script 服務模擬（只實作這個專案用到的部分）
+const crypto = require('crypto');
+
+function makeSheet(name) {
+  const sh = {
+    name, data: [], stats: { fullReads: 0, rangeReads: 0, writes: 0, cellsRead: 0 },
+    getDataRange() { return { getValues: () => { sh.stats.fullReads++; sh.stats.cellsRead += sh.data.reduce((t, r) => t + r.length, 0); return sh.data.length ? sh.data.map(r => r.slice()) : [['']]; } }; },
+    getRange(r, c, nr = 1, nc = 1) {
+      return {
+        setValues(vals) {
+          sh.stats.writes++;
+          for (let i = 0; i < nr; i++) {
+            while (sh.data.length < r + i) sh.data.push([]);
+            for (let j = 0; j < nc; j++) sh.data[r - 1 + i][c - 1 + j] = vals[i][j];
+          }
+        },
+        setValue(v) { sh.stats.writes++; while (sh.data.length < r) sh.data.push([]); sh.data[r - 1][c - 1] = v; },
+        getValues() {
+          sh.stats.rangeReads++; sh.stats.cellsRead += nr * nc;
+          const out = [];
+          for (let i = 0; i < nr; i++) { const row = []; for (let j = 0; j < nc; j++) { const v = (sh.data[r - 1 + i] || [])[c - 1 + j]; row.push(v === undefined ? '' : v); } out.push(row); }
+          return out;
+        }
+      };
+    },
+    getLastRow() { return sh.data.length; },
+    appendRow(row) { sh.stats.writes++; sh.data.push(row.slice()); },
+    deleteRow(r) { sh.data.splice(r - 1, 1); },
+    setFrozenRows() {},
+    getMaxColumns() { return sh.maxColumns || 26; },
+    insertColumnsAfter(pos, n) { sh.maxColumns = (sh.maxColumns || 26) + n; }
+  };
+  return sh;
+}
+
+function makeGas({ props = {}, fetchHandler }) {
+  const sheets = {};
+  const cache = {};
+  const fetchLog = [];
+  const resp = (code, body) => ({ getResponseCode: () => code, getContentText: () => typeof body === 'string' ? body : JSON.stringify(body) });
+  const globals = {
+    SpreadsheetApp: {
+      getActiveSpreadsheet: () => ({
+        getSheetByName: n => sheets[n] || null,
+        insertSheet: n => (sheets[n] = makeSheet(n)),
+        getSheets: () => Object.values(sheets),
+        deleteSheet: s => { delete sheets[s.name]; }
+      })
+    },
+    PropertiesService: {
+      getScriptProperties: () => ({
+        getProperty: k => (k in props ? props[k] : null),
+        setProperty: (k, v) => { props[k] = v; },
+        getProperties: () => Object.assign({}, props)
+      })
+    },
+    CacheService: { getScriptCache: () => ({ get: k => (k in cache ? cache[k] : null), put: (k, v) => { cache[k] = String(v); }, remove: k => { delete cache[k]; } }) },
+    LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
+    ContentService: { MimeType: { JSON: 'json' }, createTextOutput: s => ({ content: s, setMimeType() { return this; } }) },
+    Utilities: {
+      DigestAlgorithm: { SHA_256: 'sha256' },
+      computeDigest: (alg, s) => Array.from(crypto.createHash('sha256').update(s).digest()),
+      base64EncodeWebSafe: bytes => Buffer.from(bytes).toString('base64url'),
+      getUuid: () => crypto.randomUUID(),
+      sleep: () => {}
+    },
+    UrlFetchApp: {
+      fetch(url, opts = {}) {
+        fetchLog.push({ url, opts, payload: opts.payload ? JSON.parse(opts.payload) : null });
+        const r = fetchHandler(url, opts);
+        return resp(r[0], r[1]);
+      }
+    }
+  };
+  return { globals, sheets, cache, fetchLog, props };
+}
+
+module.exports = { makeGas };

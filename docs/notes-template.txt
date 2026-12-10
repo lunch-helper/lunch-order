@@ -1,0 +1,28 @@
+點餐小幫手 設定記事本
+（照 SETUP.md 一步一步做，拿到的值填在冒號後面。這個檔案存在自己電腦就好，不要傳給別人。）
+
+【步驟 1】LINE 機器人（Messaging API）
+Provider 名稱：
+Channel secret：                         ← 密碼，不要外流
+Channel access token：                   ← 密碼，不要外流
+
+【步驟 2】LINE 登入（LINE Login / LIFF）
+LIFF ID：                                （長得像 2001234567-AbCdEfGh）
+
+【步驟 3】Gemini
+Gemini API key：                         ← 密碼，不要外流（AIza 開頭）
+
+【步驟 5、6】Apps Script
+WEBHOOK_KEY：                            ← 密碼，不要外流
+Apps Script 網址（/exec 結尾）：
+Webhook URL（上面網址加 ?key=WEBHOOK_KEY）：
+
+【步驟 7】
+我的 userId（U 開頭）：
+
+【步驟 8】GitHub
+GitHub 帳號：
+點餐網頁網址：https://＿＿＿＿.github.io/lunch-order/
+
+【步驟 9】
+點餐連結（傳給同事用）：https://liff.line.me/＿＿＿＿（填 LIFF ID）

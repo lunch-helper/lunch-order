@@ -2,9 +2,19 @@
 
 拍紙本菜單 → AI 辨識成品項 → 群組裡的同事用自己的 LINE 點餐 → 自動統計份數、備註、每人金額和收款。
 
-**設定教學請看 [SETUP.md](SETUP.md)。**
-
 點餐頁網址：https://lunch-helper.github.io/lunch-order/
+
+## 想自己建一套？
+
+不用會寫程式，全部在網頁上操作，大約 1～1.5 小時。
+
+| 文件 | 給誰看 | 內容 |
+|---|---|---|
+| [SETUP.md](SETUP.md) | 要建置的人 | 從零開始的設定教學、功能說明、常見問題 |
+| [docs/notes-template.txt](docs/notes-template.txt) | 要建置的人 | 記事本範本，記下過程中拿到的 key 和網址 |
+| [docs/TEACHING.md](docs/TEACHING.md) | 教別人做的人 | 要給學員什麼、上課前準備、上課節奏、常卡關的地方 |
+
+以下是給開發者看的技術說明。
 
 ## 流程
 
@@ -23,7 +33,7 @@
               Google Apps Script 網頁應用程式 ◄── LINE Webhook（?key=密語）
                      │                 │
               Google 試算表        LINE Messaging API（reply / push）
-              (Menus/Orders/Groups)  Gemini API（讀菜單照片）
+              (Menus/Orders/Payments…)  Gemini API（讀菜單照片）
 ```
 
 ## 檔案
@@ -42,6 +52,7 @@
 | `tools/deploy-gh-pages.sh` | （選用）用 git 推到自己的 GitHub Pages（這個 repo 改用下面的 GitHub Actions，不需要） |
 | `.github/workflows/pages.yml` | 推到 main 時自動跑測試，通過才把 `liff/` 發布到 GitHub Pages |
 | `screenshots-preview/` | 模擬模式截圖 |
+| `SETUP.md` `docs/` | 建置教學、記事本範本、教學者指南 |
 
 ## 開發
 

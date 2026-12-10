@@ -8,7 +8,7 @@
   var $sheet = document.getElementById('sheet');
 
 
-  var APP_BUILD = '20261210-1344';
+  var APP_BUILD = '20261210-1423';
   var pickerPending_ = false;
 
   /* ---------------- 除錯紀錄（給 iPhone 拍照問題用） ---------------- */
@@ -85,7 +85,7 @@
     draft: null, photo: null, extracting: false, extractStart: 0, publishing: false, published: null,
     groups: [], menus: [], sumMenuId: '', sum: null, sumLoading: false,
     stores: [], storeEdit: null, publishedStore: null, savedStoreMsg: '',
-    payMethods: null, payLoading: false, payBusy: false, payEdit: null
+    payMethods: null, payLoading: false, payBusy: false, payEdit: null, copyingMenu: ''
   };
 
   /* ---------------- 工具 ---------------- */
@@ -807,6 +807,19 @@
         return '<button class="btn sm" data-act="useStore" data-id="' + esc(st.storeId) + '">' + esc(st.name) + ' <span class="muted small">' + st.itemCount + ' 項</span></button>';
       }).join('') + '</div><p class="muted small">點一下就帶入那家的菜單，只要設定截止時間就能發布。</p></div>';
     }
+    // 複製之前的菜單：同一家店只列最近那一份
+    var seenStore = {}, past = S.menus.filter(function (m) {
+      var k = cleanText_(m.store).toLowerCase();
+      if (seenStore[k]) return false;
+      seenStore[k] = true; return true;
+    }).slice(0, 8);
+    if (past.length) {
+      h += '<div class="card"><h2>📋 複製之前的菜單</h2><div class="storechips">' + past.map(function (m) {
+        return '<button class="btn sm" data-act="copyMenu" data-id="' + esc(m.menuId) + '"' + (S.copyingMenu ? ' disabled' : '') + '>' +
+          (S.copyingMenu === m.menuId ? '<span class="spinner inline"></span> ' : '') + esc(m.store) +
+          ' <span class="muted small">' + esc(formatDate_(m.cutoff)) + '</span></button>';
+      }).join('') + '</div><p class="muted small">帶入那份菜單的店名、電話、品項和價格，設定新的截止時間就能再開一次。</p></div>';
+    }
     h += '<div class="card"><h2>① 拍菜單，讓 AI 辨識</h2>' +
       '<label class="btn primary block" for="photoInput">📷 拍照或選照片</label>' +
       photoStatusHtml_('') +
@@ -855,7 +868,8 @@
         ? '<button class="btn danger block" data-act="closeMenu">⏹ 現在結單（停止點餐）</button>'
         : '<button class="btn block" data-act="reopen">↩️ 重新開放點餐</button>') +
       '<div class="row" style="margin-top:8px"><button class="btn sm" data-act="share">分享點餐連結</button>' +
-      (S.groups.length ? '<button class="btn sm" data-act="pushAgain">推播到群組</button>' : '') + '</div></div>';
+      (S.groups.length ? '<button class="btn sm" data-act="pushAgain">推播到群組</button>' : '') +
+      '<button class="btn sm" data-act="copyMenu" data-id="' + esc(m.menuId) + '">📋 複製這份菜單再開一次</button></div></div>';
 
     h += '<div class="card"><h2>📞 打給店家用</h2><pre class="calltext">' + esc(r.callText) + '</pre>' +
       '<div class="row"><button class="btn primary sm" data-act="copyCall">複製文字</button>' +
@@ -1360,6 +1374,30 @@
     toast('已帶入「' + st.name + '」，設定截止時間後按發布');
   }
 
+  /* 複製之前的菜單：帶入店名、電話、備註、品項，設定新的截止時間就能再發布一次（舊菜單和訂單不受影響） */
+  function copyMenuToDraft_(m) {
+    if (!S.draft) loadDraft();
+    var d = S.draft;
+    if ((d.items.length || cleanText_(d.store)) && !confirm('發布頁目前有還沒發布的內容，要用「' + m.store + '」的菜單取代嗎？')) return;
+    d.store = m.store || ''; d.phone = m.phone || ''; d.note = m.note || ''; d.items = toDraftItems(m.items);
+    if (!d.cutoff || parseCutoff_(d.cutoff) <= Date.now()) d.cutoff = defaultCutoff();
+    saveAdminDraft();
+    S.published = null; S.publishedPush = null; S.publishedStore = null; S.storeEdit = null; S.adminView = 'publish';
+    render(); window.scrollTo(0, 0);
+    toast('已複製「' + m.store + '」的菜單，確認截止時間後按發布');
+  }
+  function copyMenu(menuId) {
+    if (!menuId || S.copyingMenu) return;
+    if (S.sum && S.sum.menu && S.sum.menu.menuId === menuId && S.sum.menu.items) return copyMenuToDraft_(S.sum.menu);
+    S.copyingMenu = menuId; render();
+    // getSummary 會回傳整份菜單（品項、電話、備註），舊版後端也有，不用更新 Apps Script
+    api('getSummary', { menuId: menuId }).then(function (r) {
+      S.copyingMenu = '';
+      if (!r.menu || !r.menu.items) { render(); return toast('找不到這份菜單'); }
+      copyMenuToDraft_(r.menu);
+    }).catch(function (e) { S.copyingMenu = ''; render(); toast('讀取菜單失敗：' + e.message, 4000); });
+  }
+
   function storeExtract() {
     var e = S.storeEdit;
     if (!e || !e.photo || S.extracting) return;
@@ -1499,6 +1537,7 @@
       case 'publish': publish(); break;
       case 'newDraft': S.published = null; S.publishedPush = null; S.publishedStore = null; render(); break;
       case 'useStore': useStore(el.dataset.id); break;
+      case 'copyMenu': copyMenu(el.dataset.id); break;
       case 'newStore': openStoreEditor(null); break;
       case 'editStore': openStoreEditor(el.dataset.id); break;
       case 'backStores':

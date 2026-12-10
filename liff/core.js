@@ -319,14 +319,20 @@ function splitChunks_(s, n) {
   return out;
 }
 
-/** 整理收款方式（店名、備註、圖片是否存在），不含圖片資料 */
+/** 整理收款方式（名稱、備註、LINE Pay 轉帳按鈕），不含圖片資料 */
 function cleanPayInput_(req) {
   var label = cleanText_(req && req.label, 20);
   if (!label) throw new Error('請填收款方式的名稱，例如「LINE Pay」');
   // 備註保留換行（銀行帳號常常分行寫）
   var note = String((req && req.note) || '').replace(/\r/g, '').split('\n').map(function (x) { return x.replace(/[ \t]+/g, ' ').trim(); })
     .filter(function (x) { return x; }).join('\n').slice(0, 300);
-  return { label: label, note: note };
+  var out = { label: label, note: note };
+  // LINE Pay 轉帳按鈕：舊版網頁不會送這兩個欄位，沒送就不放，存檔時保留原本的設定
+  if (req && req.linePay !== undefined) {
+    out.linePay = !!req.linePay;
+    out.linePayName = out.linePay ? cleanText_(req.linePayName, 30) : '';
+  }
+  return out;
 }
 
 /** 給「還沒付款」名單用的分享文字（只列管理員還沒確認的人） */

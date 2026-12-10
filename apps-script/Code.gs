@@ -1275,7 +1275,8 @@ function apiDeleteStore_(req) {
  */
 
 var SHEET_PAYS = 'Payments';
-var PAY_HEADERS = ['payId', 'label', 'note', 'createdAt', 'updatedAt', 'img1', 'img2', 'img3'];
+// linePay、linePayName 是後來加的欄位，放在最後面，舊的試算表會自動補上標題
+var PAY_HEADERS = ['payId', 'label', 'note', 'createdAt', 'updatedAt', 'img1', 'img2', 'img3', 'linePay', 'linePayName'];
 
 function payImageFromRow_(r) {
   var out = '';
@@ -1291,13 +1292,15 @@ function allPayMethods_() {
   return readRows_(SHEET_PAYS, PAY_HEADERS).filter(function (r) { return r.payId; }).map(function (r) {
     return {
       payId: String(r.payId), label: String(r.label || ''), note: String(r.note || ''), image: payImageFromRow_(r),
+      linePay: r.linePay === true || String(r.linePay || '').toUpperCase() === 'Y' || String(r.linePay || '').toUpperCase() === 'TRUE',
+      linePayName: String(r.linePayName || ''),
       createdAt: Number(r.createdAt) || 0, updatedAt: Number(r.updatedAt) || 0, _row: r._row
     };
   }).sort(function (a, b) { return a.createdAt - b.createdAt; });
 }
 
 function publicPay_(m) {
-  return { payId: m.payId, label: m.label, note: m.note, image: m.image, updatedAt: m.updatedAt };
+  return { payId: m.payId, label: m.label, note: m.note, image: m.image, linePay: m.linePay, linePayName: m.linePayName, updatedAt: m.updatedAt };
 }
 
 function apiGetPayInfo_(req) {
@@ -1308,13 +1311,13 @@ function apiGetPayInfo_(req) {
  * 收款方式的「不含圖片」清單：hasImage 表示有沒有圖，updatedAt 用來判斷手機裡記住的圖片是不是最新的。
  * 很小，記在快取 6 小時；新增、修改、刪除收款方式時清掉。
  */
-var PAYS_KEY_ = 'pays_meta_v1';
+var PAYS_KEY_ = 'pays_meta_v2'; // v2：多了 linePay、linePayName
 function payMetas_() {
   var key = verKey_(PAYS_KEY_);
   var hit = cacheGetJson_(key);
   if (hit) return hit;
   var list = allPayMethods_().map(function (m) {
-    return { payId: m.payId, label: m.label, note: m.note, hasImage: !!m.image, updatedAt: m.updatedAt };
+    return { payId: m.payId, label: m.label, note: m.note, hasImage: !!m.image, linePay: m.linePay, linePayName: m.linePayName, updatedAt: m.updatedAt };
   });
   cachePutJson_(key, list, 21600);
   return list;
@@ -1339,8 +1342,9 @@ function payImageCells_(dataUrl) {
 
 /**
  * 新增或修改收款方式。
- * req: { payId?, label, note, imageData?（data URL）, removeImage? }
- * 修改時沒給 imageData 就保留原本的圖片。至少要有圖片或備註其中一個。
+ * req: { payId?, label, note, imageData?（data URL）, removeImage?, linePay?, linePayName? }
+ * 修改時沒給 imageData 就保留原本的圖片；沒給 linePay（舊版網頁）就保留原本的 LINE Pay 設定。
+ * 至少要有圖片、備註或 LINE Pay 轉帳按鈕其中一個。
  */
 function apiSavePayMethod_(req) {
   var info = cleanPayInput_(req);
@@ -1355,18 +1359,20 @@ function apiSavePayMethod_(req) {
       throw new Error('收款方式最多 ' + PAY_MAX_METHODS + ' 個，請先刪除不用的');
     }
     var image = newImage || (target && !req.removeImage ? target.image : '');
-    if (!image && !info.note) throw new Error('請至少上傳一張收款圖片，或填寫備註（例如銀行帳號）');
+    var linePay = info.linePay !== undefined ? info.linePay : !!(target && target.linePay);
+    var linePayName = info.linePay !== undefined ? info.linePayName : (target && target.linePay ? target.linePayName : '');
+    if (!image && !info.note && !linePay) throw new Error('請至少上傳一張收款圖片、填寫備註（例如銀行帳號），或打開 LINE Pay 轉帳按鈕');
     var now = Date.now();
     var sh = sheet_(SHEET_PAYS, PAY_HEADERS);
     var cells = payImageCells_(image);
     if (target) {
-      var row = [target.payId, info.label, info.note, target.createdAt || now, now].concat(cells);
+      var row = [target.payId, info.label, info.note, target.createdAt || now, now].concat(cells, [linePay ? 'Y' : '', linePayName]);
       sh.getRange(target._row, 1, 1, row.length).setValues([row]);
       dropCache_(PAYS_KEY_);
       return { ok: true, methods: allPayMethods_().map(publicPay_) };
     }
     var id = 'p' + now.toString(36) + Math.floor(Math.random() * 1296).toString(36);
-    sh.appendRow([id, info.label, info.note, now, now].concat(cells));
+    sh.appendRow([id, info.label, info.note, now, now].concat(cells, [linePay ? 'Y' : '', linePayName]));
     dropCache_(PAYS_KEY_);
     return { ok: true, methods: allPayMethods_().map(publicPay_) };
   });

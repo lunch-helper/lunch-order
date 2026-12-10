@@ -217,3 +217,42 @@ test('Webhook 統計文字含三種狀態', () => {
   const s = api('tokAdmin', 'getSummary', { menuId });
   assert.match(s.callText, /總金額 \$355/);
 });
+
+test('Core：LINE Pay 轉帳按鈕欄位（沒送就不放，關掉時清掉名字）', () => {
+  assert.deepStrictEqual(C.cleanPayInput_({ label: 'LINE Pay', linePay: true, linePayName: '  王 小明 ' }), { label: 'LINE Pay', note: '', linePay: true, linePayName: '王 小明' });
+  assert.deepStrictEqual(C.cleanPayInput_({ label: 'LINE Pay', linePay: false, linePayName: '王小明' }), { label: 'LINE Pay', note: '', linePay: false, linePayName: '' });
+  assert.ok(!('linePay' in C.cleanPayInput_({ label: 'LINE Pay', note: 'x' })), '舊版網頁沒送就不放');
+});
+
+test('收款方式：LINE Pay 轉帳按鈕（只開按鈕不用圖片、舊版網頁編輯時保留、開頁清單也有）', () => {
+  const { gas, api } = setup((g) => {
+    // 舊的試算表：只有 8 欄標題、一筆舊資料
+    const sh = g.globals.SpreadsheetApp.getActiveSpreadsheet().insertSheet('Payments');
+    sh.data.push(['payId', 'label', 'note', 'createdAt', 'updatedAt', 'img1', 'img2', 'img3']);
+    sh.data.push(['pold', '銀行', '帳號 123', 1, 1, '', '', '']);
+  });
+  let r = api('tokAdmin', 'getPayInfo');
+  assert.strictEqual(r.methods[0].linePay, false, '舊資料沒有這欄 → 不顯示按鈕');
+  assert.strictEqual(r.methods[0].linePayName, '');
+  // 只開 LINE Pay 按鈕，沒有圖片也沒有備註 → 可以存
+  r = api('tokAdmin', 'savePayMethod', { label: 'LINE Pay', linePay: true, linePayName: '柏全' });
+  assert.ok(r.ok, r.error);
+  const lp = r.methods.find(m => m.label === 'LINE Pay');
+  assert.strictEqual(lp.linePay, true); assert.strictEqual(lp.linePayName, '柏全');
+  assert.deepStrictEqual(gas.sheets.Payments.data[0].slice(8), ['linePay', 'linePayName'], '舊試算表自動補標題');
+  // 一般同事開頁（不含圖片的清單）也拿得到
+  const meta = api('tokA', 'getPayInfo', { lazyPayImages: true }).methods.find(m => m.payId === lp.payId);
+  assert.strictEqual(meta.linePay, true); assert.strictEqual(meta.linePayName, '柏全');
+  // 舊版網頁編輯（沒送 linePay）→ 保留
+  r = api('tokAdmin', 'savePayMethod', { payId: lp.payId, label: 'LINE Pay 轉帳', note: '謝謝' });
+  assert.ok(r.ok, r.error);
+  let m = r.methods.find(x => x.payId === lp.payId);
+  assert.strictEqual(m.linePay, true); assert.strictEqual(m.linePayName, '柏全');
+  // 關掉按鈕，又沒圖片沒備註 → 不行
+  assert.match(api('tokAdmin', 'savePayMethod', { payId: lp.payId, label: 'LINE Pay', note: '', linePay: false }).error, /至少/);
+  // 關掉按鈕但有備註 → 可以，名字清掉，開頁清單也跟著更新（快取有清）
+  r = api('tokAdmin', 'savePayMethod', { payId: lp.payId, label: 'LINE Pay', note: '謝謝', linePay: false });
+  m = r.methods.find(x => x.payId === lp.payId);
+  assert.strictEqual(m.linePay, false); assert.strictEqual(m.linePayName, '');
+  assert.strictEqual(api('tokA', 'getPayInfo', { lazyPayImages: true }).methods.find(x => x.payId === lp.payId).linePay, false);
+});

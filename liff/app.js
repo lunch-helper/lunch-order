@@ -8,7 +8,7 @@
   var $sheet = document.getElementById('sheet');
 
 
-  var APP_BUILD = '20261210-1423';
+  var APP_BUILD = '20261210-1544';
   var pickerPending_ = false;
 
   /* ---------------- 除錯紀錄（給 iPhone 拍照問題用） ---------------- */
@@ -586,10 +586,13 @@
   }
   var STATUS_TEXT = { unpaid: '未付', claimed: '自稱已付', confirmed: '已確認' };
 
+  var LINEPAY_TRANSFER_URL = 'https://line.me/R/pay/transfer';
   function payMethodsHtml(methods) {
     return methods.map(function (m) {
       return '<div class="paym"><div class="row between"><b>' + esc(m.label) + '</b>' +
         (m.note ? '<button class="btn sm" data-act="copyNote" data-id="' + esc(m.payId) + '">複製備註</button>' : '') + '</div>' +
+        (m.linePay ? '<button class="btn linepay block" data-act="openLinePay">💚 用 LINE Pay 轉帳</button>' +
+          '<p class="muted small" style="margin:4px 0 0">' + (m.linePayName ? '打開後搜尋「<b>' + esc(m.linePayName) + '</b>」，' : '打開後選管理員，') + '輸入金額就能轉帳。</p>' : '') +
         (m.image ? '<img class="payqr" data-act="zoom" data-id="' + esc(m.payId) + '" src="' + esc(m.image) + '" alt="' + esc(m.label) + ' 收款碼">' :
           (m.hasImage ? '<div class="muted small"><span class="spinner inline"></span> 載入收款碼…</div>' : '')) +
         (m.note ? '<div class="paynote">' + esc(m.note) + '</div>' : '') + '</div>';
@@ -1200,6 +1203,9 @@
       return '<div class="card"><div class="row between"><h2 style="margin:0">' + (e.payId ? '編輯收款方式' : '新增收款方式') + '</h2>' +
         '<button class="btn sm" data-act="payBack">← 回列表</button></div>' +
         '<div class="label">名稱 *（大家會看到）</div><input class="txt" data-pfield="label" maxlength="20" value="' + esc(e.label) + '" placeholder="例如：LINE Pay、街口、玉山銀行">' +
+        '<label class="drinkchk" style="margin-top:12px"><input type="checkbox" id="payLinePay"' + (e.linePay ? ' checked' : '') + '> 💚 顯示 LINE Pay 轉帳按鈕</label>' +
+        (e.linePay ? '<div class="label">同事要搜尋的名字</div><input class="txt" data-pfield="linePayName" maxlength="30" value="' + esc(e.linePayName) + '" placeholder="你在 LINE 上的名字">' +
+          '<p class="muted small">同事按按鈕會打開 LINE Pay 的轉帳好友清單，搜尋這個名字找到你，再輸入金額轉帳。</p>' : '') +
         '<div class="label">收款圖片（QR code）</div>' +
         '<label class="btn block" for="payImageInput">📷 選擇或拍攝圖片</label>' +
         (img ? '<img class="payqr" src="' + esc(img) + '" alt="預覽"><button class="btn danger sm" data-act="payRemoveImage">移除圖片</button>' : '<p class="muted small">建議直接用 App 裡「收款碼」的截圖，網頁會自動縮小。只剩 QR code 最清楚。</p>') +
@@ -1215,7 +1221,8 @@
     else if (!S.payMethods.length) h += '<div class="empty"><div class="big">💳</div>還沒有收款方式<br><span class="small">新增 LINE Pay、街口或銀行轉帳的 QR code。</span></div>';
     else S.payMethods.forEach(function (m) {
       h += '<div class="store-row">' + (m.image ? '<img class="paythumb" src="' + esc(m.image) + '" alt="">' : '<div class="paythumb none">' + (m.hasImage ? '…' : '🏦') + '</div>') +
-        '<div class="info"><div class="nm">' + esc(m.label) + '</div>' + (m.note ? '<div class="muted small" style="white-space:pre-line">' + esc(m.note) + '</div>' : '') + '</div>' +
+        '<div class="info"><div class="nm">' + esc(m.label) + '</div>' +
+        (m.linePay ? '<div class="muted small">💚 LINE Pay 轉帳按鈕' + (m.linePayName ? '（搜尋「' + esc(m.linePayName) + '」）' : '') + '</div>' : '') + (m.note ? '<div class="muted small" style="white-space:pre-line">' + esc(m.note) + '</div>' : '') + '</div>' +
         '<button class="btn sm" data-act="payEdit" data-id="' + esc(m.payId) + '">編輯</button></div>';
     });
     return h + '</div>';
@@ -1223,21 +1230,33 @@
   function openPayEditor(id) {
     var m = id ? (S.payMethods || []).filter(function (x) { return x.payId === id; })[0] : null;
     if (id && !m) return toast('找不到這個收款方式');
-    S.payEdit = { payId: m ? m.payId : '', label: m ? m.label : '', note: m ? m.note : '', image: m ? m.image : '', imageChanged: false, removeImage: false };
+    S.payEdit = { payId: m ? m.payId : '', label: m ? m.label : '', note: m ? m.note : '', image: m ? m.image : '', imageChanged: false, removeImage: false,
+      linePay: !!(m && m.linePay), linePayName: (m && m.linePayName) || '' };
     render(); window.scrollTo(0, 0);
   }
   function savePayMethod() {
     var e = S.payEdit;
     if (!cleanText_(e.label)) return toast('請填名稱，例如 LINE Pay');
     var hasImg = !e.removeImage && !!e.image;
-    if (!hasImg && !cleanText_(e.note)) return toast('請上傳圖片，或填寫備註（例如銀行帳號）');
+    if (!hasImg && !cleanText_(e.note) && !e.linePay) return toast('請上傳圖片、填寫備註（例如銀行帳號），或打開 LINE Pay 轉帳按鈕');
     S.payBusy = true; render();
     api('savePayMethod', {
       payId: e.payId || undefined, label: e.label, note: e.note,
-      imageData: e.imageChanged && e.image ? e.image : undefined, removeImage: e.removeImage || undefined
+      imageData: e.imageChanged && e.image ? e.image : undefined, removeImage: e.removeImage || undefined,
+      linePay: !!e.linePay, linePayName: e.linePay ? cleanText_(e.linePayName) : ''
     }).then(function (r) {
-      S.payBusy = false; setPayMethods_(r.methods); S.payEdit = null; render(); toast('已儲存');
+      S.payBusy = false; setPayMethods_(r.methods); S.payEdit = null; render();
+      // 舊版後端不認得 linePay，回傳的資料裡不會有這個欄位
+      var oldBackend = e.linePay && (r.methods || []).length && (r.methods || []).every(function (m) { return m.linePay === undefined; });
+      toast(oldBackend ? '已儲存，但後端還是舊版，LINE Pay 轉帳按鈕要等 Apps Script 更新後才會出現' : '已儲存', oldBackend ? 6000 : undefined);
     }).catch(function (err) { S.payBusy = false; render(); toast(err.message, 5000); });
+  }
+  /** 打開 LINE Pay 的轉帳好友清單（在 LINE 裡用新視窗開，點餐頁不會被關掉） */
+  function openLinePay() {
+    if (!MOCK && window.liff && liff.isInClient && liff.isInClient()) {
+      try { liff.openWindow({ url: LINEPAY_TRANSFER_URL, external: false }); return; } catch (e) {}
+    }
+    window.open(LINEPAY_TRANSFER_URL, '_blank');
   }
   function deletePayMethod() {
     var e = S.payEdit;
@@ -1558,6 +1577,7 @@
       case 'payRemoveImage': S.payEdit.removeImage = true; S.payEdit.imageChanged = false; render(); break;
       case 'paySave': savePayMethod(); break;
       case 'payDelete': deletePayMethod(); break;
+      case 'openLinePay': openLinePay(); break;
       case 'copyNote': {
         var pm = (S.payMethods || []).filter(function (x) { return x.payId === el.dataset.id; })[0];
         if (pm) copyText(pm.note); break;
@@ -1607,6 +1627,8 @@
       ai.isAddon = !!t.checked;
       if (ai.isAddon) ai.isDrink = false;
       tga.dirty = true; saveEditTarget_(t.dataset.scope); render();
+    } else if (t.id === 'payLinePay' && S.payEdit) {
+      S.payEdit.linePay = !!t.checked; render();
     } else if (t.id === 'payImageInput' && t.files && t.files[0] && S.payEdit) {
       compressPayImage(t.files[0]).then(function (d) { S.payEdit.image = d; S.payEdit.imageChanged = true; S.payEdit.removeImage = false; render(); })
         .catch(function (e) { toast(e.message, 5000); });

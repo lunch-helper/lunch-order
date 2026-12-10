@@ -68,7 +68,7 @@
     return c.toDataURL('image/png');
   }
   state.pays = [
-    { payId: 'p1', label: 'LINE Pay', note: '', image: fakeQr('#06a13d', 7), createdAt: 1765000000000, updatedAt: 1765000000000 },
+    { payId: 'p1', label: 'LINE Pay', note: '', linePay: true, linePayName: '王小明', image: fakeQr('#06a13d', 7), createdAt: 1765000000000, updatedAt: 1765000000000 },
     { payId: 'p2', label: '玉山銀行轉帳', note: '玉山銀行 808\n帳號 0123-456-789012', image: '', createdAt: 1765000100000, updatedAt: 1765000100000 }
   ];
   addOrder('U1', '小美', [{ itemId: 'i1', qty: 1, note: '不要香菜' }, { itemId: 'i10', option: '微糖', qty: 1 }], false, 3000e3);
@@ -97,7 +97,7 @@
   // 跟後端一樣：lazyPayImages 時不帶圖片，只給 hasImage、updatedAt
   function payList(d) {
     if (!(d && d.lazyPayImages)) return state.pays;
-    return state.pays.map(function (p) { return { payId: p.payId, label: p.label, note: p.note, hasImage: !!p.image, updatedAt: p.updatedAt }; });
+    return state.pays.map(function (p) { return { payId: p.payId, label: p.label, note: p.note, hasImage: !!p.image, linePay: !!p.linePay, linePayName: p.linePayName || '', updatedAt: p.updatedAt }; });
   }
   var handlers = {
     me: function () { return { user: me, isAdmin: true }; },
@@ -169,9 +169,11 @@
       if (!label) throw new Error('請填收款方式的名稱，例如「LINE Pay」');
       var t = d.payId ? state.pays.filter(function (x) { return x.payId === d.payId; })[0] : null;
       var image = d.imageData || (t && !d.removeImage ? t.image : '');
-      if (!image && !cleanText_(d.note)) throw new Error('請至少上傳一張收款圖片，或填寫備註（例如銀行帳號）');
-      if (t) { t.label = label; t.note = d.note || ''; t.image = image; t.updatedAt = Date.now(); }
-      else state.pays.push({ payId: 'p' + Date.now().toString(36), label: label, note: d.note || '', image: image, createdAt: Date.now(), updatedAt: Date.now() });
+      var lp = d.linePay !== undefined ? !!d.linePay : !!(t && t.linePay);
+      var lpName = d.linePay !== undefined ? (lp ? cleanText_(d.linePayName, 30) : '') : ((t && t.linePayName) || '');
+      if (!image && !cleanText_(d.note) && !lp) throw new Error('請至少上傳一張收款圖片、填寫備註（例如銀行帳號），或打開 LINE Pay 轉帳按鈕');
+      if (t) { t.label = label; t.note = d.note || ''; t.image = image; t.linePay = lp; t.linePayName = lpName; t.updatedAt = Date.now(); }
+      else state.pays.push({ payId: 'p' + Date.now().toString(36), label: label, note: d.note || '', image: image, linePay: lp, linePayName: lpName, createdAt: Date.now(), updatedAt: Date.now() });
       return { methods: state.pays };
     },
     deletePayMethod: function (d) { state.pays = state.pays.filter(function (x) { return x.payId !== d.payId; }); return { methods: state.pays }; },

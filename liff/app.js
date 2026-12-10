@@ -184,7 +184,7 @@
     S.user = r.user; S.isAdmin = r.isAdmin;
     S.stale = !!fromCache;
     applyMenuList_(r, deepMenuId_());
-    if (r.payMethods) S.payMethods = r.payMethods;
+    if (r.payMethods) setPayMethods_(r.payMethods);
     if (r.admin) {
       S.menus = r.admin.menus || [];
       S.stores = r.admin.stores || [];
@@ -232,7 +232,7 @@
       });
     }
     liffReady.then(function () {
-      return api('bootstrap', { menuId: deepMenuId_() }).catch(function (e) {
+      return api('bootstrap', { menuId: deepMenuId_(), lazyPayImages: true }).catch(function (e) {
         // 後端還是舊版（沒有 bootstrap）→ 用舊的 getMenu
         if (/未知的動作/.test(e.message)) return api('getMenu', { menuId: deepMenuId_() });
         throw e;
@@ -527,13 +527,57 @@
   function loadPayMethods(force) {
     if (S.payLoading || (S.payMethods && !force)) return Promise.resolve();
     S.payLoading = true;
-    return api('getPayInfo').then(function (r) {
-      S.payLoading = false; S.payMethods = r.methods || [];
+    return api('getPayInfo', { lazyPayImages: true }).then(function (r) {
+      S.payLoading = false; setPayMethods_(r.methods || []);
       refreshPayUi();
     }).catch(function (e) {
       S.payLoading = false; S.payMethods = S.payMethods || [];
       refreshPayUi();
     });
+  }
+  /*
+   * 收款圖片：後端只給 hasImage 和 updatedAt，圖片另外用 getPayImages 拿，存在手機裡。
+   * 圖片沒換（updatedAt 一樣）就直接用手機裡的，不用每次開頁都下載好幾百 KB。
+   * 舊版後端會直接帶 image，也照樣存起來。
+   */
+  var PAYIMG_KEY = 'lunch_payimg_v1';
+  var payImgLoading = false;
+  function payImgCache_() {
+    try { return JSON.parse(localStorage.getItem(PAYIMG_KEY) || '{}') || {}; } catch (e) { return {}; }
+  }
+  function savePayImgCache_(c) {
+    try { localStorage.setItem(PAYIMG_KEY, JSON.stringify(c)); } catch (e) {}
+  }
+  function setPayMethods_(list) {
+    var c = payImgCache_(), changed = false, seen = {}, missing = [];
+    // 複製一份再加上圖片：bootstrap 的回應會存進手機快取，不要把圖片也塞進去
+    S.payMethods = (list || []).map(function (m) {
+      var x = Object.assign({}, m);
+      seen[x.payId] = true;
+      var hit = c[x.payId];
+      if (x.image) {
+        if (!hit || hit.v !== x.updatedAt || hit.d !== x.image) { c[x.payId] = { v: x.updatedAt, d: x.image }; changed = true; }
+      } else if (x.hasImage) {
+        if (hit && hit.v === x.updatedAt) x.image = hit.d;
+        else missing.push(x.payId);
+      }
+      return x;
+    });
+    Object.keys(c).forEach(function (id) { if (!seen[id]) { delete c[id]; changed = true; } });
+    if (changed) savePayImgCache_(c);
+    if (missing.length && !payImgLoading) {
+      payImgLoading = true;
+      api('getPayImages', { ids: missing }).then(function (r) {
+        payImgLoading = false;
+        var c2 = payImgCache_();
+        (r.images || []).forEach(function (im) {
+          c2[im.payId] = { v: im.updatedAt, d: im.image };
+          (S.payMethods || []).forEach(function (m) { if (m.payId === im.payId) m.image = im.image; });
+        });
+        savePayImgCache_(c2);
+        refreshPayUi();
+      }).catch(function () { payImgLoading = false; });
+    }
   }
   function refreshPayUi() {
     if (S.tab === 'order') render();
@@ -546,7 +590,8 @@
     return methods.map(function (m) {
       return '<div class="paym"><div class="row between"><b>' + esc(m.label) + '</b>' +
         (m.note ? '<button class="btn sm" data-act="copyNote" data-id="' + esc(m.payId) + '">複製備註</button>' : '') + '</div>' +
-        (m.image ? '<img class="payqr" data-act="zoom" data-id="' + esc(m.payId) + '" src="' + esc(m.image) + '" alt="' + esc(m.label) + ' 收款碼">' : '') +
+        (m.image ? '<img class="payqr" data-act="zoom" data-id="' + esc(m.payId) + '" src="' + esc(m.image) + '" alt="' + esc(m.label) + ' 收款碼">' :
+          (m.hasImage ? '<div class="muted small"><span class="spinner inline"></span> 載入收款碼…</div>' : '')) +
         (m.note ? '<div class="paynote">' + esc(m.note) + '</div>' : '') + '</div>';
     }).join('');
   }
@@ -1155,7 +1200,7 @@
     if (S.payMethods === null) h += '<div class="loading"><div class="spinner"></div>載入中…</div>';
     else if (!S.payMethods.length) h += '<div class="empty"><div class="big">💳</div>還沒有收款方式<br><span class="small">新增 LINE Pay、街口或銀行轉帳的 QR code。</span></div>';
     else S.payMethods.forEach(function (m) {
-      h += '<div class="store-row">' + (m.image ? '<img class="paythumb" src="' + esc(m.image) + '" alt="">' : '<div class="paythumb none">🏦</div>') +
+      h += '<div class="store-row">' + (m.image ? '<img class="paythumb" src="' + esc(m.image) + '" alt="">' : '<div class="paythumb none">' + (m.hasImage ? '…' : '🏦') + '</div>') +
         '<div class="info"><div class="nm">' + esc(m.label) + '</div>' + (m.note ? '<div class="muted small" style="white-space:pre-line">' + esc(m.note) + '</div>' : '') + '</div>' +
         '<button class="btn sm" data-act="payEdit" data-id="' + esc(m.payId) + '">編輯</button></div>';
     });
@@ -1177,7 +1222,7 @@
       payId: e.payId || undefined, label: e.label, note: e.note,
       imageData: e.imageChanged && e.image ? e.image : undefined, removeImage: e.removeImage || undefined
     }).then(function (r) {
-      S.payBusy = false; S.payMethods = r.methods; S.payEdit = null; render(); toast('已儲存');
+      S.payBusy = false; setPayMethods_(r.methods); S.payEdit = null; render(); toast('已儲存');
     }).catch(function (err) { S.payBusy = false; render(); toast(err.message, 5000); });
   }
   function deletePayMethod() {
@@ -1185,7 +1230,7 @@
     if (!e || !e.payId) return;
     if (!confirm('確定刪除「' + e.label + '」？')) return;
     api('deletePayMethod', { payId: e.payId }).then(function (r) {
-      S.payMethods = r.methods; S.payEdit = null; render(); toast('已刪除');
+      setPayMethods_(r.methods); S.payEdit = null; render(); toast('已刪除');
     }).catch(function (err) { toast(err.message, 4000); });
   }
   /** 把收款圖縮小成 JPEG，確保大小在上傳限制內（約 110KB 以內） */
@@ -1480,7 +1525,7 @@
       }
       case 'zoom': {
         var zm = (S.payMethods || []).filter(function (x) { return x.payId === el.dataset.id; })[0];
-        if (zm) showSheet('<div class="sheet"><button class="close" data-act="closeSheet">✕</button><h3>' + esc(zm.label) + '</h3>' +
+        if (zm && zm.image) showSheet('<div class="sheet"><button class="close" data-act="closeSheet">✕</button><h3>' + esc(zm.label) + '</h3>' +
           '<img class="payqr big" src="' + esc(zm.image) + '" alt=""><p class="muted small">在 LINE 裡長按圖片可以儲存或掃描。</p></div>');
         break;
       }

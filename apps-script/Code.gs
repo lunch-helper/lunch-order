@@ -13,7 +13,8 @@
  *   ADMIN_USER_IDS             管理員 LINE userId，多個用逗號分隔
  *   WEBHOOK_KEY                Webhook 網址用的密語（執行 generateWebhookKey 自動產生）
  * 選填：
- *   GEMINI_MODEL               預設 gemini-flash-latest
+ *   GEMINI_MODEL               預設 gemini-3.5-flash-lite（免費額度比較多）
+ *   GEMINI_FALLBACK_MODEL      備援模型，預設 gemini-3.5-flash-lite；跟主要模型一樣時就沒有備援。填 off 關閉
  *   LOGIN_CHANNEL_ID           LINE Login channel ID（預設從 LIFF_ID 前半段取得）
  *   BOT_DESTINATION            Bot 的 userId（Uxxxx），設了會多檢查 webhook 的 destination 欄位
  */
@@ -327,7 +328,8 @@ function handleApi_(req) {
       case 'bootstrap': return apiBootstrap_(user, admin, req);
       case 'saveOrder': return apiSaveOrder_(user, req);
       case 'cancelOrder': return apiCancelOrder_(user, req);
-      case 'getPayInfo': return apiGetPayInfo_();
+      case 'getPayInfo': return apiGetPayInfo_(req);
+      case 'getPayImages': return apiGetPayImages_(req);
       case 'claimPaid': return apiClaimPaid_(user, req);
     }
     if (!admin) throw new Error('只有管理員可以使用這個功能');
@@ -385,7 +387,8 @@ function apiGetMenu_(user, admin, req) {
 function apiBootstrap_(user, admin, req) {
   var r = apiGetMenu_(user, admin, req);
   var hasOrder = r.menus.some(function (x) { return !!x.myOrder; });
-  if (hasOrder || admin) r.payMethods = allPayMethods_().map(publicPay_);
+  // lazyPayImages：新版網頁只要名稱、備註和圖片的更新時間，圖片另外用 getPayImages 拿（手機有記住就不用再下載）
+  if (hasOrder || admin) r.payMethods = req && req.lazyPayImages ? payMetas_() : allPayMethods_().map(publicPay_);
   if (admin) {
     r.admin = { menus: apiListMenus_().menus, stores: apiListStores_().stores, groups: apiListGroups_().groups };
   }
@@ -479,11 +482,11 @@ var GEMINI_SCHEMA = {
 /**
  * 呼叫 Gemini 一次。
  * 設定：
- *   GEMINI_MODEL              預設 gemini-flash-latest
+ *   GEMINI_MODEL              預設 gemini-3.5-flash-lite（見 GEMINI_DEFAULT_MODEL）
  *   GEMINI_THINKING_LEVEL     預設 MINIMAL（思考最少，最快）。可填 LOW / MEDIUM / HIGH；填 OFF 就不送這個設定。
  *                             模型不支援 MINIMAL 時會自動改用 LOW，再不支援就拿掉這個設定。
  *   GEMINI_RETRY              預設 on：只有「回傳格式看不懂」時自動重試一次。填 off 就不重試。
- *   GEMINI_MAX_OUTPUT_TOKENS  預設 32768
+ *   GEMINI_MAX_OUTPUT_TOKENS  預設 16384
  *   GEMINI_MEDIA_RESOLUTION   選填，例如 MEDIA_RESOLUTION_HIGH（看得比較清楚小字，但比較慢）
  */
 /** 從 Gemini 回應裡取出文字（略過 thought 摘要）、finishReason */
@@ -922,6 +925,7 @@ function apiListMenus_() {
   };
 }
 
+var GNAME_NONE_ = '__lunch_no_group_name__';
 function apiListGroups_() {
   var groups = readRows_(SHEET_GROUPS, GROUP_HEADERS).filter(function (g) { return g.groupId; });
   var token = prop_('LINE_CHANNEL_ACCESS_TOKEN', '');
@@ -929,15 +933,22 @@ function apiListGroups_() {
     ok: true,
     groups: groups.map(function (g) {
       var nk = 'gname_' + g.groupId;
-      var name = CacheService.getScriptCache().get(nk) || '';
-      if (!name && token) {
+      var cached = CacheService.getScriptCache().get(nk);
+      // GNAME_NONE_ = 之前問過 LINE 但拿不到（例如機器人已經離開群組），先不要再問，不然每次開管理頁都要多等
+      var name = cached && cached !== GNAME_NONE_ ? cached : '';
+      if (cached === null && token) {
+        var noneSec = 600;
         try {
           var res = UrlFetchApp.fetch('https://api.line.me/v2/bot/group/' + encodeURIComponent(g.groupId) + '/summary', {
             headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true
           });
-          if (res.getResponseCode() === 200) name = JSON.parse(res.getContentText()).groupName || '';
-          if (name) CacheService.getScriptCache().put(nk, name, 21600); // 群組名稱記 6 小時，不用每次問 LINE
+          var code = res.getResponseCode();
+          if (code === 200) name = JSON.parse(res.getContentText()).groupName || '';
+          else if (code === 403 || code === 404) noneSec = 86400; // 不在群組裡了：記 1 天
         } catch (e) {}
+        // 群組名稱記 6 小時；拿不到就記「沒有」（不在群組 1 天，其他錯誤 10 分鐘）
+        if (name) CacheService.getScriptCache().put(nk, name, 21600);
+        else CacheService.getScriptCache().put(nk, GNAME_NONE_, noneSec);
       }
       return { groupId: String(g.groupId), name: name || ('群組 ' + String(g.groupId).slice(-6)), lastSeen: Number(g.lastSeen) || 0 };
     })
@@ -1126,7 +1137,9 @@ function checkConfig() {
     console.log((prop_(k, '') ? '✅ ' : '❌ 缺少 ') + k);
   });
   console.log('LINE Login channel ID（從 LIFF_ID 取得）：' + (loginChannelId_() || '（無）'));
-  console.log('Gemini 模型：' + prop_('GEMINI_MODEL', 'gemini-flash-latest'));
+  var gm = geminiModels_();
+  console.log('Gemini 模型：' + gm[0] + (prop_('GEMINI_MODEL', '') ? '' : '（未設定 GEMINI_MODEL，用預設）') +
+    '；備援：' + (gm[1] || '（無：備援跟主要模型相同或已關閉）'));
   var token = prop_('LINE_CHANNEL_ACCESS_TOKEN', '');
   if (token) {
     var res = UrlFetchApp.fetch('https://api.line.me/v2/bot/info', { headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true });
@@ -1287,8 +1300,34 @@ function publicPay_(m) {
   return { payId: m.payId, label: m.label, note: m.note, image: m.image, updatedAt: m.updatedAt };
 }
 
-function apiGetPayInfo_() {
-  return { ok: true, methods: allPayMethods_().map(publicPay_) };
+function apiGetPayInfo_(req) {
+  return { ok: true, methods: req && req.lazyPayImages ? payMetas_() : allPayMethods_().map(publicPay_) };
+}
+
+/**
+ * 收款方式的「不含圖片」清單：hasImage 表示有沒有圖，updatedAt 用來判斷手機裡記住的圖片是不是最新的。
+ * 很小，記在快取 6 小時；新增、修改、刪除收款方式時清掉。
+ */
+var PAYS_KEY_ = 'pays_meta_v1';
+function payMetas_() {
+  var key = verKey_(PAYS_KEY_);
+  var hit = cacheGetJson_(key);
+  if (hit) return hit;
+  var list = allPayMethods_().map(function (m) {
+    return { payId: m.payId, label: m.label, note: m.note, hasImage: !!m.image, updatedAt: m.updatedAt };
+  });
+  cachePutJson_(key, list, 21600);
+  return list;
+}
+
+/** 收款圖片。req.ids：要哪幾個收款方式的圖片（最多 PAY_MAX_METHODS 個） */
+function apiGetPayImages_(req) {
+  var want = {};
+  (Array.isArray(req.ids) ? req.ids : []).slice(0, PAY_MAX_METHODS).forEach(function (id) { want[String(id)] = true; });
+  var images = allPayMethods_().filter(function (m) { return want[m.payId] && m.image; }).map(function (m) {
+    return { payId: m.payId, updatedAt: m.updatedAt, image: m.image };
+  });
+  return { ok: true, images: images };
 }
 
 function payImageCells_(dataUrl) {
@@ -1323,10 +1362,12 @@ function apiSavePayMethod_(req) {
     if (target) {
       var row = [target.payId, info.label, info.note, target.createdAt || now, now].concat(cells);
       sh.getRange(target._row, 1, 1, row.length).setValues([row]);
+      dropCache_(PAYS_KEY_);
       return { ok: true, methods: allPayMethods_().map(publicPay_) };
     }
     var id = 'p' + now.toString(36) + Math.floor(Math.random() * 1296).toString(36);
     sh.appendRow([id, info.label, info.note, now, now].concat(cells));
+    dropCache_(PAYS_KEY_);
     return { ok: true, methods: allPayMethods_().map(publicPay_) };
   });
 }
@@ -1336,6 +1377,7 @@ function apiDeletePayMethod_(req) {
     var m = allPayMethods_().filter(function (x) { return x.payId === String(req.payId); })[0];
     if (!m) throw new Error('找不到這個收款方式');
     sheet_(SHEET_PAYS, PAY_HEADERS).deleteRow(m._row);
+    dropCache_(PAYS_KEY_);
     return { ok: true, methods: allPayMethods_().map(publicPay_) };
   });
 }

@@ -111,8 +111,8 @@ LIFF 現在只能建在 LINE Login channel 底下。
 
 | 屬性 | 說明 |
 |---|---|
-| `GEMINI_MODEL` | 主要模型，預設 `gemini-flash-latest`。免費版每天次數很少（見下面「Gemini 免費版」），建議改成 **`gemini-3.5-flash-lite`** |
-| `GEMINI_FALLBACK_MODEL` | 備援模型，預設 `gemini-3.5-flash-lite`。主要模型遇到 429（額度）或 503（忙碌）時自動改用它。填 `off` 可關閉 |
+| `GEMINI_MODEL` | 主要模型，預設 **`gemini-3.5-flash-lite`**（免費額度比較多）。想要辨識更準可以改成 `gemini-flash-latest`，但免費版每天只有約 20 次（見下面「Gemini 免費版」） |
+| `GEMINI_FALLBACK_MODEL` | 備援模型，預設 `gemini-3.5-flash-lite`。主要模型遇到 429（額度）或 503（忙碌）時自動改用它；跟主要模型相同時就沒有備援。填 `off` 可關閉 |
 | `BOT_DESTINATION` | 機器人自己的 userId。全部設定好後執行 `checkConfig`，記錄裡「Bot userId」那一串就是。設了會多一層檢查，不設也沒關係 |
 
 3. 按「儲存指令碼屬性」。

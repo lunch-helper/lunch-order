@@ -68,8 +68,8 @@
     return c.toDataURL('image/png');
   }
   state.pays = [
-    { payId: 'p1', label: 'LINE Pay', note: '', image: fakeQr('#06a13d', 7), createdAt: now - 3e6, updatedAt: now - 3e6 },
-    { payId: 'p2', label: '玉山銀行轉帳', note: '玉山銀行 808\n帳號 0123-456-789012', image: '', createdAt: now - 2e6, updatedAt: now - 2e6 }
+    { payId: 'p1', label: 'LINE Pay', note: '', image: fakeQr('#06a13d', 7), createdAt: 1765000000000, updatedAt: 1765000000000 },
+    { payId: 'p2', label: '玉山銀行轉帳', note: '玉山銀行 808\n帳號 0123-456-789012', image: '', createdAt: 1765000100000, updatedAt: 1765000100000 }
   ];
   addOrder('U1', '小美', [{ itemId: 'i1', qty: 1, note: '不要香菜' }, { itemId: 'i10', option: '微糖', qty: 1 }], false, 3000e3);
   addOrder('U2', '阿明', [{ itemId: 'i2', qty: 1, note: '少飯' }, { itemId: 'i2', qty: 1 }, { itemId: 'i8', qty: 1 }], false, 2500e3, now - 900e3);
@@ -94,6 +94,11 @@
     var o = m && state.orders.filter(function (o) { return o.menuId === m.menuId && o.userId === me.userId; })[0];
     return o ? { lines: o.lines, amount: o.amount, updatedAt: o.updatedAt, paid: o.paid, claimedAt: o.claimedAt || 0, confirmedAt: o.confirmedAt || 0, payStatus: payStatusOf_(o) } : null;
   }
+  // 跟後端一樣：lazyPayImages 時不帶圖片，只給 hasImage、updatedAt
+  function payList(d) {
+    if (!(d && d.lazyPayImages)) return state.pays;
+    return state.pays.map(function (p) { return { payId: p.payId, label: p.label, note: p.note, hasImage: !!p.image, updatedAt: p.updatedAt }; });
+  }
   var handlers = {
     me: function () { return { user: me, isAdmin: true }; },
     getMenu: function (d) {
@@ -102,7 +107,7 @@
     },
     bootstrap: function (d) {
       var r = handlers.getMenu(d);
-      r.payMethods = state.pays;
+      r.payMethods = payList(d);
       r.admin = { menus: handlers.listMenus().menus, stores: handlers.listStores().stores, groups: state.groups };
       return r;
     },
@@ -153,7 +158,12 @@
       state.orders.forEach(function (o) { if (o.menuId === d.menuId && o.userId === d.userId) { o.paid = !!d.paid; o.confirmedAt = d.paid ? Date.now() : 0; } });
       return {};
     },
-    getPayInfo: function () { return { methods: state.pays }; },
+    getPayInfo: function (d) { return { methods: payList(d) }; },
+    getPayImages: function (d) {
+      var ids = (d && d.ids) || [];
+      return { images: state.pays.filter(function (p) { return ids.indexOf(p.payId) >= 0 && p.image; })
+        .map(function (p) { return { payId: p.payId, updatedAt: p.updatedAt, image: p.image }; }) };
+    },
     savePayMethod: function (d) {
       var label = cleanText_(d.label, 20);
       if (!label) throw new Error('請填收款方式的名稱，例如「LINE Pay」');

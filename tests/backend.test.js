@@ -118,12 +118,21 @@ test('完整流程：發布 → 點餐 → 修改 → 統計 → 付款 → 結�
   api('tokB', 'saveOrder', { menuId, lines: [{ itemId: 'i2', qty: 1, note: '少飯' }] });
   assert.strictEqual(api('tokB', 'getMenu').myOrder.paid, true, '金額沒變，已確認狀態保留');
   api('tokB', 'saveOrder', { menuId, lines: [{ itemId: 'i2', qty: 2 }] });
-  assert.strictEqual(api('tokB', 'getMenu').myOrder.paid, false, '金額變了，改回未付');
+  let mo = api('tokB', 'getMenu').myOrder;
+  assert.strictEqual(mo.paid, false, '加點後還沒付清');
+  assert.strictEqual(mo.paidAmount, 100, '之前確認收到的錢保留');
+  assert.strictEqual(mo.due, 100, '只要補差額');
 
-  // 取消
+  // 取消：已經付過錢 → 留一筆 $0 的訂單，顯示要退款；管理員按「已退款」才刪掉
   assert.ok(api('tokB', 'cancelOrder', { menuId }).ok);
+  mo = api('tokB', 'getMenu').myOrder;
+  assert.deepStrictEqual([mo.lines.length, mo.amount, mo.refund], [0, 0, 100]);
+  s = api('tokAdmin', 'getSummary', { menuId }).summary;
+  assert.strictEqual(s.personCount, 1, '取消的人不算點餐人數');
+  assert.strictEqual(s.refundTotal, 100);
+  assert.ok(api('tokAdmin', 'setPaid', { menuId, userId: 'Ub', paid: true }).removed);
   assert.strictEqual(api('tokB', 'getMenu').myOrder, null);
-  assert.strictEqual(api('tokAdmin', 'getSummary', { menuId }).summary.personCount, 1);
+  assert.strictEqual(api('tokAdmin', 'getSummary', { menuId }).summary.refundTotal, 0);
 
   // 結單後不能改
   assert.strictEqual(api('tokAdmin', 'closeMenu', { menuId }).menu.open, false);

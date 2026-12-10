@@ -119,6 +119,7 @@ pre.calltext{white-space:pre-wrap;background:#f6f7f9;border-radius:10px;padding:
 .payqr{display:block;width:100%;max-width:240px;margin:8px auto;border-radius:10px;background:#fff;border:1px solid var(--line)}
 .payqr.big{max-width:100%}
 .btn.linepay{background:#06c755;border-color:#06c755;color:#fff;margin-top:8px;font-weight:700}
+.refund{color:#c2410c}
 .paynote{white-space:pre-line;background:#f6f7f9;border-radius:8px;padding:8px 10px;font-size:15px;margin-top:6px}
 .paythumb{width:48px;height:48px;border-radius:8px;object-fit:cover;border:1px solid var(--line);flex:none;background:#fff}
 .paythumb.none{display:flex;align-items:center;justify-content:center;font-size:22px;background:#f6f7f9}

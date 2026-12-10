@@ -198,7 +198,7 @@ test('向下相容：舊的 Orders 工作表（只有 7 欄）自動補欄位，
   // 阿明按「我付了」→ 第一次寫入時補上標題
   const r = api('tokB', 'claimPaid', { menuId: 'mold' });
   assert.ok(r.ok, r.error);
-  assert.deepStrictEqual(gas.sheets.Orders.data[0], ['menuId', 'userId', 'displayName', 'linesJson', 'amount', 'updatedAt', 'paid', 'claimedAt', 'confirmedAt']);
+  assert.deepStrictEqual(gas.sheets.Orders.data[0], ['menuId', 'userId', 'displayName', 'linesJson', 'amount', 'updatedAt', 'paid', 'claimedAt', 'confirmedAt', 'paidAmount']);
   s = api('tokAdmin', 'getSummary', { menuId: 'mold' }).summary;
   assert.deepStrictEqual(s.people.map(p => p.payStatus), ['confirmed', 'claimed']);
   // 舊店家工作表不受影響
@@ -255,4 +255,87 @@ test('收款方式：LINE Pay 轉帳按鈕（只開按鈕不用圖片、舊版�
   m = r.methods.find(x => x.payId === lp.payId);
   assert.strictEqual(m.linePay, false); assert.strictEqual(m.linePayName, '');
   assert.strictEqual(api('tokA', 'getPayInfo', { lazyPayImages: true }).methods.find(x => x.payId === lp.payId).linePay, false);
+});
+
+test('Core：已付金額、差額、退款（加點只補差額、改少要退、舊資料照舊）', () => {
+  // 舊資料：沒有 paidAmount，已確認 = 收到整筆
+  assert.deepStrictEqual(C.payBalance_({ amount: 400, paid: true }), { paidAmount: 400, due: 0, refund: 0 });
+  assert.deepStrictEqual(C.payBalance_({ amount: 400, paid: false }), { paidAmount: 0, due: 400, refund: 0 });
+  // 加點：已付 400，現在 540
+  const add = { amount: 540, paidAmount: 400, paid: false, claimedAt: 0 };
+  assert.deepStrictEqual(C.payBalance_(add), { paidAmount: 400, due: 140, refund: 0 });
+  assert.strictEqual(C.payStatusOf_(add), 'unpaid');
+  assert.strictEqual(C.payStatusOf_(Object.assign({}, add, { claimedAt: 9 })), 'claimed');
+  // 改少：已付 400，現在 300 → 已確認，要退 100
+  const less = { amount: 300, paidAmount: 400 };
+  assert.strictEqual(C.payStatusOf_(less), 'confirmed');
+  assert.strictEqual(C.payBalance_(less).refund, 100);
+  // 訂單改了以後的付款欄位
+  assert.deepStrictEqual(C.carryPayment_({ amount: 400, paid: true, confirmedAt: 7, claimedAt: 3 }, 540), { paidAmount: 400, paid: false, claimedAt: 0, confirmedAt: 7 });
+  assert.deepStrictEqual(C.carryPayment_({ amount: 400, paid: false, claimedAt: 3 }, 400), { paidAmount: 0, paid: false, claimedAt: 3, confirmedAt: 0 }, '金額沒變，「我付了」保留');
+  assert.deepStrictEqual(C.carryPayment_(null, 100), { paidAmount: 0, paid: false, claimedAt: 0, confirmedAt: 0 });
+
+  // 統計：總額 = 已確認 + 自稱已付 + 未付；要退的另外算
+  const two = C.sanitizeLines_([{ itemId: 'i1', qty: 2 }], items).lines;
+  const s = C.computeSummary_(items, [
+    { userId: 'U1', name: '小美', lines: two, amount: 200, paidAmount: 100, updatedAt: 1 },              // 加點，差 100
+    { userId: 'U2', name: '阿明', lines: two, amount: 200, paidAmount: 100, claimedAt: 5, updatedAt: 2 }, // 補了差額，等確認
+    { userId: 'U3', name: '佳玲', lines: [], amount: 0, paidAmount: 100, paid: true, updatedAt: 3 }        // 取消，要退
+  ]);
+  assert.strictEqual(s.grandTotal, 400);
+  assert.strictEqual(s.confirmedTotal, 200);
+  assert.strictEqual(s.claimedTotal, 100);
+  assert.strictEqual(s.noneTotal, 100);
+  assert.strictEqual(s.refundTotal, 100); assert.strictEqual(s.refundCount, 1);
+  assert.strictEqual(s.personCount, 2);
+  assert.strictEqual(s.paidCount, 0, '取消的人不算已付人數');
+  const menu = { store: '好味便當', cutoff: Date.UTC(2026, 11, 9, 2, 30) };
+  const t = C.buildUnpaidText_(menu, s);
+  assert.match(t, /還沒付款（1 人）\n・小美 \$100（已付 \$100，補差額）/);
+  assert.match(t, /等我確認（1 人）\n・阿明 \$100（已付 \$100，補差額）/);
+  assert.match(t, /我會退款（1 人）\n・佳玲 退 \$100/);
+  const st = C.buildStatsText_(menu, s, false);
+  assert.match(st, /小美 \$200（已付 \$100，差 \$100）/);
+  assert.match(st, /佳玲 \$0（要退 \$100）：（已取消訂單）/);
+});
+
+test('付款：確認 $400 後加點 $140 → 只要補 $140；確認後已付 $540；改少要退；舊資料加點也算得對', () => {
+  const { api, gas } = setup();
+  const pub = api('tokAdmin', 'publishMenu', { store: '店', cutoff: future(), items: [{ name: 'A', price: 400 }, { name: 'B', price: 140 }] });
+  const menuId = pub.menu.menuId, [a, b] = pub.menu.items.map(i => i.id);
+  api('tokA', 'saveOrder', { menuId, lines: [{ itemId: a, qty: 1 }] });
+  api('tokA', 'claimPaid', { menuId });
+  assert.ok(api('tokAdmin', 'setPaid', { menuId, userId: 'Ua', paid: true }).ok);
+  // 加點
+  let mo = api('tokA', 'saveOrder', { menuId, lines: [{ itemId: a, qty: 1 }, { itemId: b, qty: 1 }] }).myOrder;
+  assert.deepStrictEqual([mo.amount, mo.paidAmount, mo.due, mo.payStatus], [540, 400, 140, 'unpaid']);
+  let s = api('tokAdmin', 'getSummary', { menuId }).summary;
+  assert.deepStrictEqual([s.confirmedTotal, s.noneTotal, s.people[0].due], [400, 140, 140]);
+  // 補差額 → 我付了 → 確認
+  mo = api('tokA', 'claimPaid', { menuId }).myOrder;
+  assert.strictEqual(mo.payStatus, 'claimed');
+  assert.ok(api('tokAdmin', 'setPaid', { menuId, userId: 'Ua', paid: true }).ok);
+  mo = api('tokA', 'getMenu').myOrder;
+  assert.deepStrictEqual([mo.paidAmount, mo.due, mo.payStatus], [540, 0, 'confirmed']);
+  // 改少 → 要退 400，狀態仍是已確認
+  mo = api('tokA', 'saveOrder', { menuId, lines: [{ itemId: b, qty: 1 }] }).myOrder;
+  assert.deepStrictEqual([mo.amount, mo.refund, mo.payStatus], [140, 400, 'confirmed']);
+  // 管理員按「已退款」（= 確認收款）→ 收到的錢 = 現在的金額
+  api('tokAdmin', 'setPaid', { menuId, userId: 'Ua', paid: true });
+  mo = api('tokA', 'getMenu').myOrder;
+  assert.deepStrictEqual([mo.paidAmount, mo.refund], [140, 0]);
+  // 取消確認 → 歸零
+  api('tokAdmin', 'setPaid', { menuId, userId: 'Ua', paid: false });
+  assert.deepStrictEqual([api('tokA', 'getMenu').myOrder.paidAmount, api('tokA', 'getMenu').myOrder.due], [0, 140]);
+  // 沒付過錢的人取消 → 直接刪掉
+  api('tokB', 'saveOrder', { menuId, lines: [{ itemId: b, qty: 1 }] });
+  assert.strictEqual(api('tokB', 'cancelOrder', { menuId }).myOrder, null);
+
+  // 舊資料：paidAmount 欄空白、paid = TRUE（舊版確認的）→ 加點時當作已收 400
+  const sh = gas.sheets.Orders;
+  api('tokA', 'saveOrder', { menuId, lines: [{ itemId: a, qty: 1 }] });
+  const row = sh.data.findIndex(r => r[1] === 'Ua');
+  sh.data[row][6] = true; sh.data[row][9] = ''; // 模擬舊版：已確認 $400、沒有 paidAmount
+  mo = api('tokA', 'saveOrder', { menuId, lines: [{ itemId: a, qty: 1 }, { itemId: b, qty: 1 }] }).myOrder;
+  assert.deepStrictEqual([mo.paidAmount, mo.due], [400, 140]);
 });

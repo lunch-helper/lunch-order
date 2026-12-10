@@ -8,7 +8,7 @@
   var $sheet = document.getElementById('sheet');
 
 
-  var APP_BUILD = '20261210-1544';
+  var APP_BUILD = '20261210-1641';
   var pickerPending_ = false;
 
   /* ---------------- 除錯紀錄（給 iPhone 拍照問題用） ---------------- */
@@ -313,7 +313,7 @@
       return '<button class="mtab' + (on ? ' on' : '') + (m.open ? '' : ' closed') + '" data-act="switchMenu" data-id="' + esc(m.menuId) + '" role="tab">' +
         '<span class="mname">' + esc(m.store) + '</span>' +
         '<span class="msub">' + (m.open ? '⏰ ' + esc(sameDay_(m.cutoff) ? m.cutoffText.replace(/^\d+\/\d+ /, '') : m.cutoffText) + ' 截止' : '已截止') + '</span>' +
-        (o ? '<span class="mmine">✓ 已點 ' + money(o.amount) + '</span>' : '') + '</button>';
+        (orderHasLines_(o) ? '<span class="mmine">✓ 已點 ' + money(o.amount) + '</span>' : (o ? '<span class="mmine">待退款</span>' : '')) + '</button>';
     }).join('') + '</div>';
   }
 
@@ -407,7 +407,10 @@
       '<div class="muted">⏰ ' + esc(m.cutoffText) + ' 截止 ' + remainText(m) + '</div>' +
       (m.note ? '<div class="muted" style="margin-top:4px">📝 ' + esc(m.note) + '</div>' : '') + '</div>';
 
-    if (S.myOrder && !S.dirty) {
+    if (S.myOrder && !S.dirty && !orderHasLines_(S.myOrder)) {
+      h += '<div class="banner warn">你已取消這份訂單' + (m.open ? '，截止前還可以重新點。' : '。') + '</div>';
+      h += payCardHtml();
+    } else if (S.myOrder && !S.dirty) {
       h += '<div class="banner ok">✅ 你的訂單已送出（' + money(S.myOrder.amount) + '）' + (m.open ? '，截止前都可以修改或取消。' : '。') + '</div>';
       h += payCardHtml();
     } else if (S.dirty && m.open) {
@@ -441,7 +444,7 @@
       bar.id = 'bottombar'; bar.className = 'bottombar';
       bar.innerHTML = '<div class="inner"><div class="sum"><div class="muted small">我的訂單 ' + t.qty + ' 份</div><b>' + money(t.amount) + '</b></div>' +
         '<button class="btn" data-act="cart">查看</button>' +
-        (m.open ? '<button class="btn primary" data-act="submit"' + (S.dirty && !S.saving ? '' : ' disabled') + '>' + (S.saving ? '送出中…' : (S.myOrder ? '更新訂單' : '送出訂單')) + '</button>' : '') +
+        (m.open ? '<button class="btn primary" data-act="submit"' + (S.dirty && !S.saving ? '' : ' disabled') + '>' + (S.saving ? '送出中…' : (orderHasLines_(S.myOrder) ? '更新訂單' : '送出訂單')) + '</button>' : '') +
         '</div>';
       document.body.appendChild(bar);
     }
@@ -585,6 +588,8 @@
     if ($sheet && !$sheet.classList.contains('hidden') && $sheet.querySelector('[data-paycard]') && S.menu) openCart();
   }
   var STATUS_TEXT = { unpaid: '未付', claimed: '自稱已付', confirmed: '已確認' };
+  /** 有沒有點東西（取消訂單但付過錢的人，會留一筆沒有品項的訂單等退款） */
+  function orderHasLines_(o) { return !!(o && o.lines && o.lines.length); }
 
   var LINEPAY_TRANSFER_URL = 'https://line.me/R/pay/transfer';
   function payMethodsHtml(methods) {
@@ -604,9 +609,21 @@
     var o = S.myOrder;
     if (!o || S.dirty || !S.menu) return '';
     var st = o.payStatus || (o.paid ? 'confirmed' : (o.claimedAt ? 'claimed' : 'unpaid'));
+    // 舊版後端沒有 paidAmount：已確認 = 付清，其他 = 整筆未付（payBalance_ 會自動這樣算）
+    var b = payBalance_(o);
     var h = '<div class="paycard" data-paycard="1"><div class="row between"><b style="font-size:16px">💰 付款</b>' +
-      '<span class="chip ' + (st === 'confirmed' ? 'open' : (st === 'claimed' ? 'warn' : 'gray')) + '">' + STATUS_TEXT[st] + '</span></div>' +
-      '<div class="owe">你要付 <b>' + money(o.amount) + '</b></div>';
+      '<span class="chip ' + (b.refund ? 'warn' : (st === 'confirmed' ? 'open' : (st === 'claimed' ? 'warn' : 'gray'))) + '">' + (b.refund ? '待退款' : STATUS_TEXT[st]) + '</span></div>';
+    if (b.refund) {
+      h += '<div class="owe">多付了 <b>' + money(b.refund) + '</b></div>' +
+        '<div class="banner warn">你已付 ' + money(b.paidAmount) + '，訂單現在是 ' + money(o.amount) + '。多付的 ' + money(b.refund) + ' 請找管理員退款。</div>';
+      return h + '</div>';
+    }
+    if (st !== 'confirmed' && b.paidAmount > 0) {
+      h += '<div class="owe">還要補 <b>' + money(b.due) + '</b></div>' +
+        '<div class="muted small">訂單 ' + money(o.amount) + '，已付 ' + money(b.paidAmount) + '，只要補差額。</div>';
+    } else {
+      h += '<div class="owe">你要付 <b>' + money(o.amount) + '</b></div>';
+    }
     if (st === 'confirmed') {
       h += '<div class="banner ok">✅ 管理員已確認收到款項，謝謝！</div>';
     } else {
@@ -654,8 +671,8 @@
     });
     h += '<div class="row between" style="margin:12px 0"><b>合計 ' + t.qty + ' 份</b><b style="font-size:20px">' + money(t.amount) + '</b></div>';
     if (m.open) {
-      h += '<button class="btn primary block" data-act="submit"' + (S.dirty ? '' : ' disabled') + '>' + (S.myOrder ? '更新訂單' : '送出訂單') + '</button>';
-      if (S.myOrder) h += '<button class="btn danger block" style="margin-top:8px" data-act="cancelOrder">取消我的整筆訂單</button>';
+      h += '<button class="btn primary block" data-act="submit"' + (S.dirty ? '' : ' disabled') + '>' + (orderHasLines_(S.myOrder) ? '更新訂單' : '送出訂單') + '</button>';
+      if (orderHasLines_(S.myOrder)) h += '<button class="btn danger block" style="margin-top:8px" data-act="cancelOrder">取消我的整筆訂單</button>';
       if (S.dirty && S.myOrder) h += '<button class="btn block" style="margin-top:8px" data-act="revert">放棄變更，回到已送出的內容</button>';
     }
     h += payCardHtml();
@@ -672,16 +689,21 @@
       S.dirty = false; saveDraft();
       closeSheet(); render();
       if (r.myOrder) { loadPayMethods(); openCart(); }
-      toast(r.myOrder ? '✅ 已送出！付款後記得按「我付了」' : '已清空訂單');
+      var rb = r.myOrder ? payBalance_(r.myOrder) : null;
+      toast(!orderHasLines_(r.myOrder) ? '已清空訂單' : (rb.refund ? '✅ 已送出！多付的 ' + money(rb.refund) + ' 請找管理員退款' :
+        (rb.paidAmount && rb.due ? '✅ 已送出！只要補差額 ' + money(rb.due) : '✅ 已送出！付款後記得按「我付了」')), 4000);
     }).catch(function (e) {
       S.saving = false; render(); toast(e.message, 4000);
     });
   }
   function cancelOrder() {
     if (!confirm('確定要取消你的整筆訂單嗎？')) return;
-    api('cancelOrder', { menuId: S.menu.menuId }).then(function () {
-      S.myOrder = null; syncMenuEntry_(); S.cart = []; S.dirty = false; saveDraft();
-      closeSheet(); render(); toast('已取消你的訂單');
+    api('cancelOrder', { menuId: S.menu.menuId }).then(function (r) {
+      // 已經付過錢的話，後端會留一筆待退款的紀錄（舊版後端回 null）
+      S.myOrder = (r && r.myOrder) || null; syncMenuEntry_(); S.cart = []; S.dirty = false; saveDraft();
+      closeSheet(); render();
+      var rf = S.myOrder ? payBalance_(S.myOrder).refund : 0;
+      toast(rf ? '已取消。已付的 ' + money(rf) + ' 請找管理員退款' : '已取消你的訂單', rf ? 5000 : undefined);
     }).catch(function (e) { toast(e.message, 4000); });
   }
 
@@ -866,7 +888,8 @@
       '<div class="stat st-ok"><b>' + money(s.confirmedTotal) + '</b><span>✅ 已確認收款（' + s.paidCount + ' 人）</span></div>' +
       '<div class="stat st-warn"><b>' + money(s.claimedTotal) + '</b><span>🕓 自稱已付（' + s.claimedCount + ' 人）</span></div>' +
       '<div class="stat st-none"><b>' + money(s.noneTotal) + '</b><span>⬜ 未付（' + s.noneCount + ' 人）</span></div></div>' +
-      '<div class="muted small" style="margin:-4px 0 10px">還沒確認收到的總額：<b>' + money(s.unpaidTotal) + '</b></div>' +
+      '<div class="muted small" style="margin:-4px 0 10px">還沒確認收到的總額：<b>' + money(s.unpaidTotal) + '</b>' +
+      (s.refundCount ? '<br>↩️ 要退款：<b>' + money(s.refundTotal) + '</b>（' + s.refundCount + ' 人，多付或取消訂單）' : '') + '</div>' +
       (m.open
         ? '<button class="btn danger block" data-act="closeMenu">⏹ 現在結單（停止點餐）</button>'
         : '<button class="btn block" data-act="reopen">↩️ 重新開放點餐</button>') +
@@ -893,18 +916,26 @@
     if (!s.people.length) h += '<p class="muted">還沒有人點餐</p>';
     s.people.forEach(function (p) {
       var st = p.payStatus || (p.paid ? 'confirmed' : 'unpaid');
+      var b = payBalance_(p);
       var when = st === 'confirmed' ? (p.confirmedAt ? '確認於 ' + formatTime_(p.confirmedAt) : '') : (st === 'claimed' && p.claimedAt ? '按「我付了」於 ' + formatTime_(p.claimedAt) : '');
-      h += '<div class="person2 pst-' + st + '"><div class="info"><div class="row between"><span class="nm">' + esc(p.name) +
-        ' <span class="chip ' + (st === 'confirmed' ? 'open' : (st === 'claimed' ? 'warn' : 'gray')) + '">' + STATUS_TEXT[st] + '</span></span><b>' + money(p.amount) + '</b></div>' +
-        '<div class="muted">' + p.lines.map(function (l) {
-          return esc(lineLabel_(l)) + ' ×' + l.qty + (l.note ? '（' + esc(l.note) + '）' : '');
-        }).join('、') + '</div>' + (when ? '<div class="muted small">' + esc(when) + '</div>' : '') + '</div>' +
-        (st === 'confirmed'
+      var money2 = b.refund ? '已付 ' + money(b.paidAmount) + '，<b class="refund">要退 ' + money(b.refund) + '</b>'
+        : (b.paidAmount > 0 && b.due > 0 ? '已付 ' + money(b.paidAmount) + '，<b>差 ' + money(b.due) + '</b>' : '');
+      var btn = b.refund
+        ? '<button class="btn primary sm" data-act="confirmPay" data-uid="' + esc(p.userId) + '" data-v="1">已退款</button>'
+        : (st === 'confirmed'
           ? '<button class="btn sm" data-act="confirmPay" data-uid="' + esc(p.userId) + '" data-v="0">取消確認</button>'
-          : '<button class="btn primary sm" data-act="confirmPay" data-uid="' + esc(p.userId) + '" data-v="1">確認收款</button>') + '</div>';
+          : '<button class="btn primary sm" data-act="confirmPay" data-uid="' + esc(p.userId) + '" data-v="1">' + (b.paidAmount > 0 ? '確認收到 ' + money(b.due) : '確認收款') + '</button>');
+      h += '<div class="person2 pst-' + (b.refund ? 'claimed' : st) + '"><div class="info"><div class="row between"><span class="nm">' + esc(p.name) +
+        ' <span class="chip ' + (b.refund ? 'warn' : (st === 'confirmed' ? 'open' : (st === 'claimed' ? 'warn' : 'gray'))) + '">' + (b.refund ? '待退款' : STATUS_TEXT[st]) + '</span></span><b>' + money(p.amount) + '</b></div>' +
+        (money2 ? '<div class="small">' + money2 + '</div>' : '') +
+        '<div class="muted">' + (p.lines.length ? p.lines.map(function (l) {
+          return esc(lineLabel_(l)) + ' ×' + l.qty + (l.note ? '（' + esc(l.note) + '）' : '');
+        }).join('、') : '（已取消訂單）') + '</div>' + (when ? '<div class="muted small">' + esc(when) + '</div>' : '') + '</div>' +
+        btn + '</div>';
     });
     if (s.people.length) {
-      h += '<p class="muted small">已確認 ' + money(s.confirmedTotal) + '，自稱已付待確認 ' + money(s.claimedTotal) + '，未付 ' + money(s.noneTotal) + '。收到錢（或同事說已付、你查過帳）再按「確認收款」。</p>' +
+      h += '<p class="muted small">已確認 ' + money(s.confirmedTotal) + '，自稱已付待確認 ' + money(s.claimedTotal) + '，未付 ' + money(s.noneTotal) + '。收到錢（或同事說已付、你查過帳）再按「確認收款」。' +
+        '同事確認收款後又加點，只要收差額；改少或取消的人顯示「要退」，退完錢按「已退款」。</p>' +
         '<div class="row"><button class="btn sm" data-act="shareUnpaid">分享未付名單到群組</button><button class="btn sm" data-act="copyUnpaid">複製未付名單</button></div>';
     }
     if (s.hasUnknownPrice) h += '<p class="banner warn">有品項沒有標價（時價），金額以 $0 計算，請自己補收。</p>';
@@ -1160,26 +1191,31 @@
 
   /* ---------------- 管理：確認收款、未付名單 ---------------- */
   function recomputePayTotals_(sm) {
-    var conf = 0, claimed = 0, c1 = 0, c2 = 0, c3 = 0;
-    sm.people.forEach(function (p) {
-      if (p.payStatus === 'confirmed') { conf += p.amount; c1++; }
-      else if (p.payStatus === 'claimed') { claimed += p.amount; c2++; }
-      else c3++;
-      p.paid = p.payStatus === 'confirmed';
-    });
-    sm.confirmedTotal = sm.paidTotal = conf; sm.claimedTotal = claimed; sm.noneTotal = sm.grandTotal - conf - claimed;
-    sm.paidCount = c1; sm.claimedCount = c2; sm.noneCount = c3; sm.unpaidTotal = sm.grandTotal - conf;
+    var t = payTotals_(sm.people);
+    sm.confirmedTotal = sm.paidTotal = t.confirmedTotal; sm.claimedTotal = t.claimedTotal; sm.noneTotal = t.noneTotal;
+    sm.paidCount = t.paidCount; sm.claimedCount = t.claimedCount; sm.noneCount = t.noneCount;
+    sm.refundTotal = t.refundTotal; sm.refundCount = t.refundCount; sm.unpaidTotal = sm.grandTotal - t.confirmedTotal;
+  }
+  /** 依已付金額重算一個人的付款欄位（畫面先更新，不用等後端） */
+  function setPersonPaid_(p, paidAmount, confirmedAt) {
+    p.paidAmount = paidAmount; p.confirmedAt = confirmedAt;
+    p.payStatus = payStatusOf_(p); p.paid = p.payStatus === 'confirmed';
+    var b = payBalance_(p); p.due = b.due; p.refund = b.refund;
   }
   function confirmPay(uid, paid) {
     var sm = S.sum && S.sum.summary;
     var p = sm && sm.people.filter(function (x) { return x.userId === uid; })[0];
     if (!p) return;
-    var prev = { payStatus: p.payStatus, confirmedAt: p.confirmedAt };
-    p.payStatus = paid ? 'confirmed' : (p.claimedAt ? 'claimed' : 'unpaid');
-    p.confirmedAt = paid ? Date.now() : 0;
+    var prev = { paidAmount: payBalance_(p).paidAmount, confirmedAt: p.confirmedAt, idx: sm.people.indexOf(p) };
+    // 取消訂單的人退完款（「已退款」）：後端會刪掉這筆
+    var removing = paid && !p.lines.length;
+    if (removing) sm.people.splice(prev.idx, 1);
+    else setPersonPaid_(p, paid ? p.amount : 0, paid ? Date.now() : 0);
     recomputePayTotals_(sm); render();
     api('setPaid', { menuId: S.sumMenuId, userId: uid, paid: paid }).catch(function (e) {
-      p.payStatus = prev.payStatus; p.confirmedAt = prev.confirmedAt; recomputePayTotals_(sm); render();
+      if (removing) sm.people.splice(prev.idx, 0, p);
+      else setPersonPaid_(p, prev.paidAmount, prev.confirmedAt);
+      recomputePayTotals_(sm); render();
       toast('儲存失敗：' + e.message, 4000);
     });
   }

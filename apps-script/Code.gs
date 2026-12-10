@@ -24,7 +24,8 @@ var SHEET_ORDERS = 'Orders';
 var SHEET_GROUPS = 'Groups';
 var MENU_HEADERS = ['menuId', 'createdAt', 'store', 'phone', 'cutoff', 'status', 'itemsJson', 'createdBy', 'note'];
 // claimedAt / confirmedAt 是後來加的欄位：舊試算表第一次用到時會自動補上標題，不用手動改
-var ORDER_HEADERS = ['menuId', 'userId', 'displayName', 'linesJson', 'amount', 'updatedAt', 'paid', 'claimedAt', 'confirmedAt'];
+// paidAmount（已確認收到的錢）是後來加的欄位，舊的試算表會自動補上標題
+var ORDER_HEADERS = ['menuId', 'userId', 'displayName', 'linesJson', 'amount', 'updatedAt', 'paid', 'claimedAt', 'confirmedAt', 'paidAmount'];
 var GROUP_HEADERS = ['groupId', 'firstSeen', 'lastSeen'];
 
 /* ------------------------------------------------------------------ */
@@ -223,15 +224,20 @@ function rowToOrder_(r) {
     menuId: String(r.menuId), userId: String(r.userId), name: String(r.displayName || ''),
     lines: lines, amount: Number(r.amount) || 0, updatedAt: Number(r.updatedAt) || 0,
     paid: r.paid === true || String(r.paid).toUpperCase() === 'TRUE',
-    claimedAt: Number(r.claimedAt) || 0, confirmedAt: Number(r.confirmedAt) || 0, _row: r._row
+    claimedAt: Number(r.claimedAt) || 0, confirmedAt: Number(r.confirmedAt) || 0,
+    // 空白 = 舊資料（還沒有這欄），由 paidAmountOf_ 依 paid 推算
+    paidAmount: r.paidAmount === '' || r.paidAmount === null || r.paidAmount === undefined ? '' : Number(r.paidAmount) || 0,
+    _row: r._row
   };
 }
 
 /** 給本人看的訂單（含付款狀態） */
 function myOrderView_(o) {
+  var b = payBalance_(o);
   return {
-    lines: o.lines, amount: o.amount, updatedAt: o.updatedAt, paid: o.paid,
-    payStatus: payStatusOf_(o), claimedAt: o.claimedAt || 0, confirmedAt: o.confirmedAt || 0
+    lines: o.lines, amount: o.amount, updatedAt: o.updatedAt, paid: payStatusOf_(o) === 'confirmed',
+    payStatus: payStatusOf_(o), claimedAt: o.claimedAt || 0, confirmedAt: o.confirmedAt || 0,
+    paidAmount: b.paidAmount, due: b.due, refund: b.refund
   };
 }
 
@@ -404,19 +410,19 @@ function apiSaveOrder_(user, req) {
     var result = sanitizeLines_(req.lines, m.items);
     var sh = sheet_(SHEET_ORDERS, ORDER_HEADERS);
     var existing = ordersFor_(m.menuId).filter(function (o) { return o.userId === user.userId; })[0];
-    if (!result.lines.length) {
+    // 已確認收到的錢保留：加點只要補差額，改少或取消就是管理員要退錢
+    var pay = carryPayment_(existing, result.amount);
+    if (!result.lines.length && !pay.paidAmount) {
       if (existing) sh.deleteRow(existing._row);
       return { ok: true, myOrder: null };
     }
-    // 金額沒變，付款狀態照舊；金額變了，之前「我付了」或「已確認」的金額就不對了，改回未付
-    var keep = existing && existing.amount === result.amount;
-    var paid = keep ? existing.paid : false;
-    var claimedAt = keep && existing.claimedAt ? existing.claimedAt : '';
-    var confirmedAt = keep && existing.confirmedAt ? existing.confirmedAt : '';
-    var row = [m.menuId, user.userId, user.name, JSON.stringify(result.lines), result.amount, now, paid, claimedAt, confirmedAt];
+    // 取消訂單但已經付過錢：留下一筆 $0 的訂單，等管理員退款後按「已退款」才刪掉
+    var row = [m.menuId, user.userId, user.name, JSON.stringify(result.lines), result.amount, now,
+      pay.paid, pay.claimedAt || '', pay.confirmedAt || '', pay.paidAmount || ''];
     if (existing) sh.getRange(existing._row, 1, 1, row.length).setValues([row]);
     else sh.appendRow(row);
-    return { ok: true, myOrder: myOrderView_({ lines: result.lines, amount: result.amount, updatedAt: now, paid: paid, claimedAt: claimedAt, confirmedAt: confirmedAt }) };
+    return { ok: true, myOrder: myOrderView_({ lines: result.lines, amount: result.amount, updatedAt: now, paid: pay.paid,
+      claimedAt: pay.claimedAt, confirmedAt: pay.confirmedAt, paidAmount: pay.paidAmount || '' }) };
   });
 }
 
@@ -908,8 +914,14 @@ function apiSetPaid_(req) {
     if (!o) throw new Error('找不到這個人的訂單');
     var sh = sheet_(SHEET_ORDERS, ORDER_HEADERS);
     var paid = !!req.paid;
-    // paid、claimedAt、confirmedAt 三欄相鄰，一次寫入
-    sh.getRange(o._row, ORDER_HEADERS.indexOf('paid') + 1, 1, 3).setValues([[paid, o.claimedAt || '', paid ? Date.now() : '']]);
+    // 取消了訂單、錢也退了（「已退款」）：這筆 $0 的訂單就刪掉
+    if (paid && !o.lines.length) {
+      sh.deleteRow(o._row);
+      return { ok: true, payStatus: 'confirmed', removed: true };
+    }
+    // 確認收款 = 收到的錢等於現在的訂單金額（加點補差額、多付退款後都一樣）；取消確認 = 歸零
+    // paid、claimedAt、confirmedAt、paidAmount 四欄相鄰，一次寫入
+    sh.getRange(o._row, ORDER_HEADERS.indexOf('paid') + 1, 1, 4).setValues([[paid, o.claimedAt || '', paid ? Date.now() : '', paid ? o.amount : '']]);
     return { ok: true, payStatus: paid ? 'confirmed' : (o.claimedAt ? 'claimed' : 'unpaid') };
   });
 }
@@ -1398,10 +1410,10 @@ function apiClaimPaid_(user, req) {
     var sh = sheet_(SHEET_ORDERS, ORDER_HEADERS);
     var col = ORDER_HEADERS.indexOf('claimedAt') + 1;
     if (req.claimed === false) {
-      if (o.paid) throw new Error('管理員已經確認收款了，不能取消。有問題請直接找管理員。');
+      if (payStatusOf_(o) === 'confirmed') throw new Error('管理員已經確認收款了，不能取消。有問題請直接找管理員。');
       sh.getRange(o._row, col).setValue('');
       o.claimedAt = 0;
-    } else if (!o.paid && !o.claimedAt) {
+    } else if (payStatusOf_(o) === 'unpaid') {
       o.claimedAt = Date.now();
       sh.getRange(o._row, col).setValue(o.claimedAt);
     }

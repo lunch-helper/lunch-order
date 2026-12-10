@@ -92,7 +92,10 @@
   }
   function mine(m) {
     var o = m && state.orders.filter(function (o) { return o.menuId === m.menuId && o.userId === me.userId; })[0];
-    return o ? { lines: o.lines, amount: o.amount, updatedAt: o.updatedAt, paid: o.paid, claimedAt: o.claimedAt || 0, confirmedAt: o.confirmedAt || 0, payStatus: payStatusOf_(o) } : null;
+    if (!o) return null;
+    var b = payBalance_(o);
+    return { lines: o.lines, amount: o.amount, updatedAt: o.updatedAt, paid: payStatusOf_(o) === 'confirmed', claimedAt: o.claimedAt || 0, confirmedAt: o.confirmedAt || 0,
+      payStatus: payStatusOf_(o), paidAmount: b.paidAmount, due: b.due, refund: b.refund };
   }
   // 跟後端一樣：lazyPayImages 時不帶圖片，只給 hasImage、updatedAt
   function payList(d) {
@@ -116,10 +119,11 @@
       if (!menuIsOpen_(m, Date.now())) throw new Error('已經截止囉，不能再修改。');
       var r = sanitizeLines_(d.lines, m.items);
       var old = state.orders.filter(function (o) { return o.menuId === m.menuId && o.userId === me.userId; })[0];
-      var keep = old && old.amount === r.amount;
+      // 跟後端一樣：已確認收到的錢保留（加點補差額）；付過錢的人取消，留一筆 $0 的訂單等退款
+      var pay = carryPayment_(old, r.amount);
       state.orders = state.orders.filter(function (o) { return !(o.menuId === m.menuId && o.userId === me.userId); });
-      if (r.lines.length) state.orders.push({ menuId: m.menuId, userId: me.userId, name: me.name, lines: r.lines, amount: r.amount,
-        paid: keep ? old.paid : false, claimedAt: keep ? old.claimedAt : 0, confirmedAt: keep ? old.confirmedAt : 0, updatedAt: Date.now() });
+      if (r.lines.length || pay.paidAmount) state.orders.push({ menuId: m.menuId, userId: me.userId, name: me.name, lines: r.lines, amount: r.amount,
+        paid: pay.paid, claimedAt: pay.claimedAt, confirmedAt: pay.confirmedAt, paidAmount: pay.paidAmount || '', updatedAt: Date.now() });
       return { myOrder: mine(m) };
     },
     cancelOrder: function (d) { return handlers.saveOrder({ menuId: d.menuId, lines: [] }); },
@@ -155,7 +159,10 @@
       return { menu: pub(m), summary: s, callText: buildCallText_(m, s) };
     },
     setPaid: function (d) {
-      state.orders.forEach(function (o) { if (o.menuId === d.menuId && o.userId === d.userId) { o.paid = !!d.paid; o.confirmedAt = d.paid ? Date.now() : 0; } });
+      var o = state.orders.filter(function (x) { return x.menuId === d.menuId && x.userId === d.userId; })[0];
+      if (!o) throw new Error('找不到這個人的訂單');
+      if (d.paid && !o.lines.length) { state.orders.splice(state.orders.indexOf(o), 1); return { removed: true }; }
+      o.paid = !!d.paid; o.confirmedAt = d.paid ? Date.now() : 0; o.paidAmount = d.paid ? o.amount : '';
       return {};
     },
     getPayInfo: function (d) { return { methods: payList(d) }; },
@@ -180,8 +187,8 @@
     claimPaid: function (d) {
       var o = state.orders.filter(function (x) { return x.menuId === d.menuId && x.userId === me.userId; })[0];
       if (!o) throw new Error('你在這份菜單還沒有訂單');
-      if (d.claimed === false) { if (o.paid) throw new Error('管理員已經確認收款了，不能取消。'); o.claimedAt = 0; }
-      else if (!o.paid && !o.claimedAt) o.claimedAt = Date.now();
+      if (d.claimed === false) { if (payStatusOf_(o) === 'confirmed') throw new Error('管理員已經確認收款了，不能取消。'); o.claimedAt = 0; }
+      else if (payStatusOf_(o) === 'unpaid') o.claimedAt = Date.now();
       return { myOrder: mine(byId(d.menuId)) };
     },
     listMenus: function () {

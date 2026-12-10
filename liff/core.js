@@ -288,15 +288,70 @@ function sanitizeLines_(lines, items) {
 }
 
 /**
- * 付款狀態：
- *   confirmed 管理員已確認收款（Orders 的 paid 欄 = TRUE，舊資料也是這個意思）
+ * 付款：
+ *   paidAmount 管理員已確認收到的錢（Orders 的 paidAmount 欄）。
+ *              舊資料沒有這欄：paid = TRUE 就當作收到當時的訂單金額。
+ *   due        還要付多少 = 訂單金額 − 已確認收到的錢（加點時就是差額）
+ *   refund     多付了多少（改少或取消訂單時），管理員要退
+ * 付款狀態（payStatus）：
+ *   confirmed 已確認收到的錢 ≥ 訂單金額（多付的看 refund）
  *   claimed   本人按了「我付了」，等管理員確認（claimedAt 有時間）
- *   unpaid    未付
+ *   unpaid    未付（可能已付一部分，看 paidAmount）
  */
+function isTrue_(v) {
+  return v === true || String(v).toUpperCase() === 'TRUE';
+}
+function hasPaidAmount_(o) {
+  var r = o && o.paidAmount;
+  return r !== undefined && r !== null && r !== '';
+}
+function paidAmountOf_(o) {
+  if (!o) return 0;
+  if (hasPaidAmount_(o)) return Math.max(0, Number(o.paidAmount) || 0);
+  return isTrue_(o.paid) ? (Number(o.amount) || 0) : 0;
+}
 function payStatusOf_(o) {
-  if (o && (o.paid === true || String(o.paid).toUpperCase() === 'TRUE')) return 'confirmed';
-  if (o && Number(o.claimedAt) > 0) return 'claimed';
+  if (!o) return 'unpaid';
+  if (hasPaidAmount_(o)) {
+    var pa = paidAmountOf_(o);
+    if (pa > 0 && pa >= (Number(o.amount) || 0)) return 'confirmed';
+  } else if (isTrue_(o.paid)) {
+    return 'confirmed';
+  }
+  if (Number(o.claimedAt) > 0) return 'claimed';
   return 'unpaid';
+}
+/** { paidAmount, due（還要付）, refund（要退） } */
+function payBalance_(o) {
+  var pa = paidAmountOf_(o), amt = Number(o && o.amount) || 0;
+  return { paidAmount: pa, due: Math.max(0, amt - pa), refund: Math.max(0, pa - amt) };
+}
+/**
+ * 訂單改了以後的付款欄位：已確認收到的錢保留（加點只要補差額）；
+ * 金額沒變才保留「我付了」（金額變了，之前說付的是舊金額）。
+ */
+function carryPayment_(existing, newAmount) {
+  var pa = existing ? paidAmountOf_(existing) : 0;
+  var same = !!existing && (Number(existing.amount) || 0) === newAmount;
+  return {
+    paidAmount: pa,
+    paid: pa > 0 && pa >= newAmount,
+    claimedAt: same && Number(existing.claimedAt) > 0 ? Number(existing.claimedAt) : 0,
+    confirmedAt: pa > 0 ? (Number(existing.confirmedAt) || 0) : 0
+  };
+}
+/** 統計頁的付款總額。confirmedTotal + claimedTotal + noneTotal = 總金額；refundTotal 是要退的錢 */
+function payTotals_(people) {
+  var t = { confirmedTotal: 0, claimedTotal: 0, noneTotal: 0, refundTotal: 0, paidCount: 0, claimedCount: 0, noneCount: 0, refundCount: 0 };
+  (people || []).forEach(function (p) {
+    var b = payBalance_(p);
+    t.confirmedTotal += Math.min(b.paidAmount, Number(p.amount) || 0);
+    if (p.payStatus === 'confirmed') { if (p.amount > 0) t.paidCount++; }
+    else if (p.payStatus === 'claimed') { t.claimedTotal += b.due; t.claimedCount++; }
+    else { t.noneTotal += b.due; t.noneCount++; }
+    if (b.refund > 0) { t.refundTotal += b.refund; t.refundCount++; }
+  });
+  return t;
 }
 
 var PAY_IMAGE_CHUNK = 45000;      // 試算表一格最多 50000 字，留一點空間
@@ -340,14 +395,24 @@ function buildUnpaidText_(menu, summary) {
   var none = summary.people.filter(function (p) { return p.payStatus === 'unpaid'; });
   var claimed = summary.people.filter(function (p) { return p.payStatus === 'claimed'; });
   var t = '【' + (menu.store || '訂餐') + '】' + formatDate_(menu.cutoff || Date.now()) + ' 付款提醒';
-  if (!none.length && !claimed.length) return t + '\n🎉 大家都付清了，謝謝！';
+  var refund = summary.people.filter(function (p) { return payBalance_(p).refund > 0; });
+  // 已付一部分（加點）的人，只列要補的差額
+  function owe(p) {
+    var b = payBalance_(p);
+    return '\n・' + p.name + ' $' + b.due + (b.paidAmount > 0 ? '（已付 $' + b.paidAmount + '，補差額）' : '');
+  }
+  if (!none.length && !claimed.length) t += '\n🎉 大家都付清了，謝謝！';
   if (none.length) {
     t += '\n\n💸 還沒付款（' + none.length + ' 人）';
-    none.forEach(function (p) { t += '\n・' + p.name + ' $' + p.amount; });
+    none.forEach(function (p) { t += owe(p); });
   }
   if (claimed.length) {
     t += '\n\n🕓 已說付了、等我確認（' + claimed.length + ' 人）';
-    claimed.forEach(function (p) { t += '\n・' + p.name + ' $' + p.amount; });
+    claimed.forEach(function (p) { t += owe(p); });
+  }
+  if (refund.length) {
+    t += '\n\n↩️ 多付了、我會退款（' + refund.length + ' 人）';
+    refund.forEach(function (p) { t += '\n・' + p.name + ' 退 $' + payBalance_(p).refund; });
   }
   return t;
 }
@@ -371,7 +436,7 @@ function computeSummary_(menuItems, orders) {
   var idx = {};
   (menuItems || []).forEach(function (it, i) { idx[it.id] = i; });
   var groups = {}, list = [], people = [];
-  var grand = 0, qtyAll = 0, paidTotal = 0, claimedTotal = 0, unknown = false;
+  var grand = 0, qtyAll = 0, unknown = false;
   (orders || []).slice().sort(function (a, b) { return (a.updatedAt || 0) - (b.updatedAt || 0); })
     .forEach(function (o) {
       var amt = 0;
@@ -399,13 +464,14 @@ function computeSummary_(menuItems, orders) {
         if (l.priceUnknown) unknown = true;
       });
       var ps = payStatusOf_(o);
+      // 舊資料（沒有 paidAmount）已確認 = 收到整筆金額
+      var b = payBalance_({ amount: amt, paidAmount: hasPaidAmount_(o) ? paidAmountOf_(o) : (isTrue_(o.paid) ? amt : 0) });
       people.push({
         userId: o.userId, name: o.name, lines: o.lines || [], amount: amt, paid: ps === 'confirmed', payStatus: ps,
+        paidAmount: b.paidAmount, due: b.due, refund: b.refund,
         claimedAt: Number(o.claimedAt) || 0, confirmedAt: Number(o.confirmedAt) || 0, updatedAt: o.updatedAt || 0
       });
       grand += amt;
-      if (ps === 'confirmed') paidTotal += amt;
-      else if (ps === 'claimed') claimedTotal += amt;
     });
   list.sort(function (a, b) {
     if (a._order !== b._order) return a._order - b._order;
@@ -421,14 +487,15 @@ function computeSummary_(menuItems, orders) {
     var plain = g.notes.filter(function (n) { return n.note === ''; })[0];
     g.plainQty = plain ? plain.qty : 0;
   });
+  // 付款三種狀態：已確認 / 自稱已付（待確認）/ 未付。unpaidTotal = 還沒確認收到的總額（含自稱已付）
+  var pt = payTotals_(people);
   return {
     items: list, people: people, grandTotal: grand, totalQty: qtyAll,
-    personCount: people.length, paidTotal: paidTotal, unpaidTotal: grand - paidTotal,
-    paidCount: people.filter(function (p) { return p.payStatus === 'confirmed'; }).length,
-    // 付款三種狀態：已確認 / 自稱已付（待確認）/ 未付。unpaidTotal = 還沒確認收到的總額（含自稱已付）
-    confirmedTotal: paidTotal, claimedTotal: claimedTotal, noneTotal: grand - paidTotal - claimedTotal,
-    claimedCount: people.filter(function (p) { return p.payStatus === 'claimed'; }).length,
-    noneCount: people.filter(function (p) { return p.payStatus === 'unpaid'; }).length,
+    // 取消訂單但付過錢的人（要退款）會留在 people 裡，不算點餐人數
+    personCount: people.filter(function (p) { return p.lines.length; }).length,
+    paidTotal: pt.confirmedTotal, unpaidTotal: grand - pt.confirmedTotal, paidCount: pt.paidCount,
+    confirmedTotal: pt.confirmedTotal, claimedTotal: pt.claimedTotal, noneTotal: pt.noneTotal,
+    claimedCount: pt.claimedCount, noneCount: pt.noneCount, refundTotal: pt.refundTotal, refundCount: pt.refundCount,
     hasUnknownPrice: unknown
   };
 }
@@ -459,8 +526,11 @@ function buildStatsText_(menu, summary, isOpen) {
   var t = buildCallText_(menu, summary);
   t += '\n\n📋 每人明細（' + summary.personCount + ' 人，已確認 ' + summary.paidCount + ' 人' + (summary.claimedCount ? '，自稱已付 ' + summary.claimedCount + ' 人' : '') + '）';
   summary.people.forEach(function (p) {
-    t += '\n' + (p.payStatus === 'confirmed' ? '✅ ' : (p.payStatus === 'claimed' ? '🟡 ' : '⬜ ')) + p.name + ' $' + p.amount + '：' +
-      p.lines.map(function (l) { return lineLabel_(l) + '×' + l.qty + (l.note ? '(' + l.note + ')' : ''); }).join('、');
+    var b = payBalance_(p);
+    t += '\n' + (p.payStatus === 'confirmed' ? '✅ ' : (p.payStatus === 'claimed' ? '🟡 ' : '⬜ ')) + p.name + ' $' + p.amount +
+      (b.paidAmount > 0 && b.due > 0 ? '（已付 $' + b.paidAmount + '，差 $' + b.due + '）' : '') +
+      (b.refund > 0 ? '（要退 $' + b.refund + '）' : '') + '：' +
+      (p.lines.length ? p.lines.map(function (l) { return lineLabel_(l) + '×' + l.qty + (l.note ? '(' + l.note + ')' : ''); }).join('、') : '（已取消訂單）');
   });
   t += '\n\n狀態：' + (isOpen ? '開放點餐中，' + formatTime_(menu.cutoff) + ' 截止' : '已截止');
   if (t.length > 4900) t = t.slice(0, 4900) + '\n…（太長了，請到管理頁查看）';
@@ -596,7 +666,7 @@ if (typeof module !== 'undefined' && module.exports) {
     normalizeItems_: normalizeItems_, sanitizeLines_: sanitizeLines_, computeSummary_: computeSummary_,
     buildCallText_: buildCallText_, buildStatsText_: buildStatsText_, parseCutoff_: parseCutoff_,
     formatTime_: formatTime_, formatDate_: formatDate_, toLocalInput_: toLocalInput_, menuIsOpen_: menuIsOpen_,
-    payStatusOf_: payStatusOf_, validatePayImage_: validatePayImage_, splitChunks_: splitChunks_, cleanPayInput_: cleanPayInput_,
+    payStatusOf_: payStatusOf_, paidAmountOf_: paidAmountOf_, payBalance_: payBalance_, carryPayment_: carryPayment_, payTotals_: payTotals_, validatePayImage_: validatePayImage_, splitChunks_: splitChunks_, cleanPayInput_: cleanPayInput_,
     buildUnpaidText_: buildUnpaidText_,
     parseGeminiJson_: parseGeminiJson_, lineLabel_: lineLabel_, defaultOption_: defaultOption_, hasStandardOption_: hasStandardOption_,
     isDrinkItem_: isDrinkItem_, guessDrink_: guessDrink_, drinkText_: drinkText_, DRINK_SWEET_: DRINK_SWEET_, DRINK_ICE_: DRINK_ICE_,

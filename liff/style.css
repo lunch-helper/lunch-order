@@ -155,3 +155,5 @@ textarea.txt{resize:vertical}
 
 .fold .foldhead{display:flex;justify-content:space-between;align-items:center;width:100%;background:none;border:0;padding:0;font-size:16px;font-weight:700;color:inherit;cursor:pointer;text-align:left}
 .fold .storechips{margin-top:10px}
+.edit-item .txt.r3{margin-top:6px;width:100%;box-sizing:border-box}
+.drinkchk.temps label{margin-right:8px;display:inline-flex;align-items:center;gap:3px}

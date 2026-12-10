@@ -455,7 +455,14 @@ var GEMINI_PROMPT = [
   '8. isDrink：這個品項是不是「飲料」（可以選甜度、冰塊的，例如奶茶、紅茶、咖啡、果汁、可樂、豆漿）。是就 true，不是就 false。',
   '   注意：茶葉蛋、奶油類餐點、烏龍麵、冬瓜排骨湯這類食物不是飲料。分類標題是「飲料」「飲品」底下的品項通常是飲料。',
   '9. isAddon：這個品項是不是「加料」——菜單上「加料」「配料」「加購」「加」區塊裡、要加在別的品項上的東西（例如珍珠、椰果、蘆薈、粉圓、仙草、布丁、加蛋）。是就 true，category 填「加料」；一般可以單點的品項填 false。加料的 price 填加價金額（例如「+10」就填 10），isDrink 填 false。',
-  '10. 只輸出 JSON，不要加說明文字。'
+  '10. desc：品項的說明，例如套餐內容、附餐、份量、注意事項（菜單上寫在這個品項旁邊，或寫在整個區塊上方、適用整區的說明，例如「套餐均附中杯紅茶，飲料升級需補差價」）。用一句短的繁體中文，沒有就給空字串。',
+  '11. setDrink：套餐或附餐有「附飲料」時，填 {"name": 附的那杯飲料, "price": 那杯飲料的價格}。',
+  '   - name 盡量用菜單飲料區裡的品名（例如說明寫「附中杯紅茶」、飲料區有「錫蘭紅茶 中25 大30」，就填 "錫蘭紅茶"）。',
+  '   - price 填飲料區那杯飲料「附的那個杯型」的價格（例如中杯 25）；飲料區找不到就填 null。',
+  '   - 沒有附飲料的品項填 null。',
+  '12. temps：飲料可以選的溫度，只能用 "冰"、"溫"、"熱"。菜單寫（冰/溫/熱）就填 ["冰","溫","熱"]，只寫（冰）就填 ["冰"]，寫（冰/熱）就填 ["冰","熱"]。看不出來、或不是飲料，給空陣列。',
+  '13. 飲料有中杯、大杯兩個價格欄時，依規則 2 處理：price 填中杯價，options 填 [{"name":"中","add":0},{"name":"大","add":大杯價減中杯價}]。',
+  '14. 只輸出 JSON，不要加說明文字。'
 ].join('\n');
 
 var GEMINI_SCHEMA = {
@@ -473,6 +480,9 @@ var GEMINI_SCHEMA = {
           category: { type: 'STRING' },
           isDrink: { type: 'BOOLEAN', nullable: true },
           isAddon: { type: 'BOOLEAN', nullable: true },
+          desc: { type: 'STRING' },
+          setDrink: { type: 'OBJECT', nullable: true, properties: { name: { type: 'STRING' }, price: { type: 'NUMBER', nullable: true } } },
+          temps: { type: 'ARRAY', items: { type: 'STRING' } },
           options: {
             type: 'ARRAY',
             items: { type: 'OBJECT', properties: { name: { type: 'STRING' }, add: { type: 'NUMBER' } }, required: ['name'] }
@@ -1243,7 +1253,8 @@ function apiSaveStore_(req) {
       items.forEach(function (n) {
         var idx = -1;
         merged.forEach(function (o, i) { if (sameName_(o.name, n.name)) idx = i; });
-        if (idx >= 0) merged[idx] = { name: n.name, price: n.price, category: n.category || merged[idx].category, options: n.options, isDrink: typeof n.isDrink === 'boolean' ? n.isDrink : merged[idx].isDrink, isAddon: typeof n.isAddon === 'boolean' ? n.isAddon : merged[idx].isAddon };
+        if (idx >= 0) merged[idx] = { name: n.name, price: n.price, category: n.category || merged[idx].category, options: n.options, isDrink: typeof n.isDrink === 'boolean' ? n.isDrink : merged[idx].isDrink, isAddon: typeof n.isAddon === 'boolean' ? n.isAddon : merged[idx].isAddon,
+          desc: n.desc || merged[idx].desc, setDrink: n.setDrink || merged[idx].setDrink, temps: n.temps || merged[idx].temps };
         else merged.push(n);
       });
       items = normalizeItems_(merged);

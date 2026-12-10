@@ -8,7 +8,7 @@
   var $sheet = document.getElementById('sheet');
 
 
-  var APP_BUILD = '20261210-1741';
+  var APP_BUILD = '20261210-1747';
   var pickerPending_ = false;
 
   /* ---------------- 除錯紀錄（給 iPhone 拍照問題用） ---------------- */
@@ -339,6 +339,7 @@
     if (l.sweet) c.sweet = l.sweet;
     if (l.ice) c.ice = l.ice;
     if (l.addons && l.addons.length) c.addons = l.addons.map(function (a) { return typeof a === 'object' ? a.id : a; });
+    if (l.setDrink) c.setDrink = { id: l.setDrink.id || '', size: l.setDrink.size || '', temp: l.setDrink.temp || '' };
     return c;
   }
   /** 跟後端用同一套規則決定規格（見 Core.gs resolveOption_），舊訂單沒選規格時畫面和後端算出來的一樣 */
@@ -361,14 +362,20 @@
   function addonNames_(ids) {
     return (ids || []).map(function (id) { var a = itemById(id); return a ? a.name : ''; }).filter(function (x) { return x; });
   }
-  function unitPrice(it, option, addons) {
+  function unitPrice(it, option, addons, setDrink) {
     var base;
     try { base = (it.price || 0) + resolveOption_(it, option).add; } catch (e) { base = it.price || 0; }
-    return base + addonsSum_(addons);
+    var sdAdd = 0;
+    try { var r = resolveSetDrink_(it, S.menu.items, setDrink); sdAdd = r ? r.add : 0; } catch (e) {}
+    return base + addonsSum_(addons) + sdAdd;
+  }
+  /** 購物車裡套餐飲料的文字，例如「＋鮮奶茶（大） 冰」 */
+  function cartSetDrinkText_(it, sd) {
+    try { return setDrinkText_(resolveSetDrink_(it, S.menu.items, sd)); } catch (e) { return ''; }
   }
   function cartTotals() {
     var qty = 0, amt = 0;
-    S.cart.forEach(function (l) { var it = itemById(l.itemId); if (!it) return; qty += l.qty; amt += unitPrice(it, l.option, l.addons) * l.qty; });
+    S.cart.forEach(function (l) { var it = itemById(l.itemId); if (!it) return; qty += l.qty; amt += unitPrice(it, l.option, l.addons, l.setDrink) * l.qty; });
     return { qty: qty, amount: amt };
   }
   function demoCart() {
@@ -431,8 +438,11 @@
       if (isAddonItem_(it)) return; // 加料不單獨列出，在選品項時勾選
       var cat = it.category || '';
       if (cat !== lastCat) { if (cat) h += '<div class="cat">' + esc(cat) + '</div>'; lastCat = cat; }
+      var sdi = it.setDrink ? '附' + it.setDrink.name + '，可換飲料或大杯' : '';
       h += '<div class="item"><div class="info"><div class="name">' + esc(it.name) + '</div>' +
-        (it.options && it.options.length ? '<div class="opts">' + esc(optionsToText_(it.options)) + '</div>' : '') + '</div>' +
+        (it.options && it.options.length ? '<div class="opts">' + esc(optionsToText_(it.options)) + '</div>' : '') +
+        (it.desc ? '<div class="opts">' + esc(it.desc) + '</div>' : '') +
+        (sdi && (!it.desc || it.desc.indexOf(it.setDrink.name) < 0) ? '<div class="opts">🥤 ' + esc(sdi) + '</div>' : '') + '</div>' +
         '<div class="price">' + (it.price === null ? '時價' : money(it.price)) + '</div>' +
         '<button class="addbtn" data-act="pick" data-id="' + esc(it.id) + '"' + (m.open ? '' : ' disabled') + ' aria-label="加入">＋' +
         (counts[it.id] ? '<span class="badge">' + counts[it.id] + '</span>' : '') + '</button></div>';
@@ -467,8 +477,11 @@
   function openPick(id) {
     var it = itemById(id);
     if (!it) return;
+    var sdDef = it.setDrink ? setDrinkItem_(it, S.menu.items) : null;
     pick = { it: it, option: defaultOption_(it), qty: 1, note: '', sweet: '', ice: '', drink: isDrinkItem_(it), warn: false,
-      addons: [], canAddon: addonAppliesTo_(it, S.menu.items) };
+      addons: [], canAddon: addonAppliesTo_(it, S.menu.items),
+      // 套餐飲料：預設套餐附的那杯、第一個杯型（中杯）；溫度要自己選
+      sd: it.setDrink ? { id: sdDef ? sdDef.id : '', size: sdDef ? defaultOption_(sdDef) : '', temp: '' } : null };
     renderPick();
   }
   function renderPick() {
@@ -491,10 +504,12 @@
       h += '<div class="label">甜度 <span class="req">（必選）</span></div><div>' + DRINK_SWEET_.map(function (v) {
         return '<button class="opt' + (pick.sweet === v ? ' on' : '') + '" data-act="sweet" data-v="' + esc(v) + '">' + esc(v) + '</button>';
       }).join('') + '</div>';
-      h += '<div class="label">冰塊 <span class="req">（必選）</span></div><div>' + DRINK_ICE_.map(function (v) {
+      var iceList = drinkIceChoices_(it);
+      h += '<div class="label">' + (iceList.length > DRINK_ICE_.length || iceList.indexOf('去冰') < 0 ? '冰塊／溫度' : '冰塊') + ' <span class="req">（必選）</span></div><div>' + iceList.map(function (v) {
         return '<button class="opt' + (pick.ice === v ? ' on' : '') + '" data-act="ice" data-v="' + esc(v) + '">' + esc(v) + '</button>';
       }).join('') + '</div>';
     }
+    if (pick.sd) h += setDrinkPickHtml_();
     if (pick.canAddon) {
       h += '<div class="label">加料 <span class="muted small">（可複選）</span></div><div>' + menuAddons_(S.menu.items).map(function (a) {
         return '<button class="opt addon' + (pick.addons.indexOf(a.id) >= 0 ? ' on' : '') + '" data-act="addon" data-v="' + esc(a.id) + '">' +
@@ -505,19 +520,50 @@
     if (pick.drink && pick.warn && !(pick.sweet && pick.ice)) {
       h += '<div class="banner warn" style="margin-top:10px">請先選' + (!pick.sweet ? '「甜度」' : '') + (!pick.sweet && !pick.ice ? '和' : '') + (!pick.ice ? '「冰塊」' : '') + '</div>';
     }
-    h += '<button class="btn primary block" style="margin-top:14px" data-act="addLine">加入 ' + money(unitPrice(it, pick.option, pick.addons) * pick.qty) + '</button>';
+    if (pick.sd && pick.warn && !pick.sd.temp) h += '<div class="banner warn" style="margin-top:10px">請先選套餐飲料的「冰／溫／熱」</div>';
+    h += '<button class="btn primary block" style="margin-top:14px" data-act="addLine">加入 ' + money(unitPrice(it, pick.option, pick.addons, pick.sd) * pick.qty) + '</button>';
     h += '<p class="muted small">同一道菜想要不同備註（例如一份少飯、一份正常），請分開加入。</p></div>';
     showSheet(h);
+  }
+  /** 套餐飲料：選哪杯（可升級）、杯型（中／大）、冰溫熱 */
+  function setDrinkPickHtml_() {
+    var it = pick.it, items = S.menu.items, sd = pick.sd;
+    var def = setDrinkItem_(it, items), base = setDrinkBase_(it, items);
+    var cur = sd.id ? itemById(sd.id) : def;
+    var h = '<div class="label">套餐飲料 <span class="muted small">（附' + esc(it.setDrink.name) + '，換別的飲料或大杯要補差價）</span></div>';
+    if (def) {
+      h += '<select class="txt" id="sdSelect">' + menuDrinks_(items).map(function (d) {
+        var add = Math.max(0, (d.price || 0) + (d.options && d.options.length && !hasStandardOption_(d) ? (d.options[0].add || 0) : 0) - base);
+        return '<option value="' + esc(d.id) + '"' + (cur && cur.id === d.id ? ' selected' : '') + '>' + esc(d.name) +
+          (d.id === def.id ? '（套餐附的）' : (add ? ' +' + add : ' +0')) + '</option>';
+      }).join('') + '</select>';
+      if (cur && cur.options && cur.options.length) {
+        h += '<div style="margin-top:6px">' + (hasStandardOption_(cur) ? [{ name: '', add: 0 }] : []).concat(cur.options).map(function (o) {
+          var add = Math.max(0, (cur.price || 0) + (o.add || 0) - base);
+          return '<button class="opt' + (sd.size === o.name ? ' on' : '') + '" data-act="sdSize" data-v="' + esc(o.name) + '">' + esc(o.name || '標準') + (add ? ' +' + add : '') + '</button>';
+        }).join('') + '</div>';
+      }
+    }
+    var temps = cur ? drinkTemps_(cur) : DRINK_TEMPS_;
+    h += '<div class="label">套餐飲料 冰／溫／熱 <span class="req">（必選）</span></div><div>' + temps.map(function (t) {
+      return '<button class="opt' + (sd.temp === t ? ' on' : '') + '" data-act="sdTemp" data-v="' + t + '">' + t + '</button>';
+    }).join('') + '</div>';
+    return h;
   }
   function showSheet(h) { $sheet.innerHTML = h; $sheet.classList.remove('hidden'); }
   function closeSheet() { $sheet.classList.add('hidden'); $sheet.innerHTML = ''; pick = null; }
 
-  function lineKey_(l) { return l.itemId + '|' + (l.option || '') + '|' + (l.note || '') + '|' + (l.sweet || '') + '|' + (l.ice || '') + '|' + (l.addons || []).join(','); }
+  function lineKey_(l) {
+    return l.itemId + '|' + (l.option || '') + '|' + (l.note || '') + '|' + (l.sweet || '') + '|' + (l.ice || '') + '|' + (l.addons || []).join(',') +
+      (l.setDrink ? '|' + (l.setDrink.id || '') + '|' + (l.setDrink.size || '') + '|' + (l.setDrink.temp || '') : '');
+  }
   function addLine() {
+    if (pick.sd && !pick.sd.temp) { pick.warn = true; pick.note = document.getElementById('pickNote').value; renderPick(); return; }
     var note = cleanText_(document.getElementById('pickNote').value, 60);
     var nl = { itemId: pick.it.id, option: pick.option, qty: pick.qty, note: note };
     if (pick.drink && pick.sweet) nl.sweet = pick.sweet;
     if (pick.drink && pick.ice) nl.ice = pick.ice;
+    if (pick.sd) nl.setDrink = { id: pick.sd.id, size: pick.sd.size, temp: pick.sd.temp };
     if (pick.canAddon && pick.addons.length) {
       var order = menuAddons_(S.menu.items).map(function (a) { return a.id; });
       nl.addons = pick.addons.slice().sort(function (a, b) { return order.indexOf(a) - order.indexOf(b); });
@@ -668,10 +714,10 @@
       if (!it) return;
       var eo = effOption(it, l.option);
       var an = addonNames_(l.addons);
-      var dk = [drinkText_({ sweet: l.sweet, ice: l.ice }), an.length ? '加 ' + an.join('、') : ''].filter(function (x) { return x; }).join(' ');
+      var dk = [drinkText_({ sweet: l.sweet, ice: l.ice }), an.length ? '加 ' + an.join('、') : '', it.setDrink ? cartSetDrinkText_(it, l.setDrink) : ''].filter(function (x) { return x; }).join(' ');
       h += '<div class="line"><div class="info"><div><b>' + esc(it.name) + '</b>' + (eo ? '（' + esc(eo) + '）' : '') + (dk ? ' <span class="drinktag">' + esc(dk) + '</span>' : '') + '</div>' +
         (l.note ? '<div class="note">備註：' + esc(l.note) + '</div>' : '') +
-        '<div class="muted small">' + money(unitPrice(it, l.option, l.addons)) + ' × ' + l.qty + ' = ' + money(unitPrice(it, l.option, l.addons) * l.qty) + '</div></div>' +
+        '<div class="muted small">' + money(unitPrice(it, l.option, l.addons, l.setDrink)) + ' × ' + l.qty + ' = ' + money(unitPrice(it, l.option, l.addons, l.setDrink) * l.qty) + '</div></div>' +
         (m.open ? '<div class="qtybox sm"><button data-act="lq" data-i="' + i + '" data-d="-1">−</button><span>' + l.qty + '</span><button data-act="lq" data-i="' + i + '" data-d="1">＋</button></div>' : '<b>×' + l.qty + '</b>') +
         '</div>';
     });
@@ -795,9 +841,15 @@
         '<button class="iconbtn" data-act="delItem" data-i="' + i + '"' + sc + ' aria-label="刪除">🗑</button></div>' +
         '<div class="r2"><input class="txt" data-edit="category" data-i="' + i + '"' + sc + ' placeholder="分類" value="' + esc(it.category || '') + '">' +
         '<input class="txt" data-edit="optionsText" data-i="' + i + '"' + sc + ' placeholder="規格，例如：麵, 粄條, 手工麵疙瘩+10" value="' + esc(it.optionsText || '') + '"></div>' +
+        '<input class="txt r3" data-edit="desc" data-i="' + i + '"' + sc + ' maxlength="100" placeholder="說明（選填），例如：全麥吐司＋薯餅，附中杯紅茶" value="' + esc(it.desc || '') + '">' +
+        '<input class="txt r3" data-edit="setDrinkText" data-i="' + i + '"' + sc + ' maxlength="40" placeholder="套餐附飲料（選填），例如：錫蘭紅茶 25" value="' + esc(it.setDrinkText || '') + '">' +
         '<div class="chkrow"><label class="drinkchk"><input type="checkbox" data-drink="1" data-i="' + i + '"' + sc + (draftIsDrink_(it) ? ' checked' : '') + '> 🥤 飲料（點餐時可選甜度、冰塊）</label>' +
-        '<label class="drinkchk"><input type="checkbox" data-addon="1" data-i="' + i + '"' + sc + (draftIsAddon_(it) ? ' checked' : '') + '> 🧋 加料（不單點，點餐時勾選加在品項上）</label></div></div>';
+        '<label class="drinkchk"><input type="checkbox" data-addon="1" data-i="' + i + '"' + sc + (draftIsAddon_(it) ? ' checked' : '') + '> 🧋 加料（不單點，點餐時勾選加在品項上）</label>' +
+        (draftIsDrink_(it) && !draftIsAddon_(it) ? '<span class="drinkchk temps">可選：' + DRINK_TEMPS_.map(function (t) {
+          return '<label><input type="checkbox" data-temp="' + t + '" data-i="' + i + '"' + sc + (drinkTemps_(it).indexOf(t) >= 0 ? ' checked' : '') + '> ' + t + '</label>';
+        }).join(' ') + '</span>' : '') + '</div></div>';
     });
+    if (items.length) h += '<p class="muted small">「套餐附飲料」填飲料名稱和價格（例如：錫蘭紅茶 25），點套餐的人可以選冰溫熱，也能換別的飲料或大杯，差價自動加上（換的那杯價格 − 這裡填的價格）。</p>';
     h += '<button class="btn block" data-act="addItem"' + sc + '>＋ 新增品項</button>' +
       (items.length ? '<button class="btn danger sm" style="margin-top:8px" data-act="clearItems"' + sc + '>清空全部品項</button>' : '') + '</div>';
     return h;
@@ -816,7 +868,8 @@
   function saveEditTarget_(scope) { if (scope === 'store') saveStoreEdit(); else saveAdminDraft(); }
   function itemsFromDraft_(list) {
     return normalizeItems_((list || []).map(function (it) {
-      return { name: it.name, price: it.price === '' ? null : it.price, category: it.category, options: parseOptionsText_(it.optionsText), isDrink: typeof it.isDrink === 'boolean' ? it.isDrink : undefined, isAddon: typeof it.isAddon === 'boolean' ? it.isAddon : undefined };
+      return { name: it.name, price: it.price === '' ? null : it.price, category: it.category, options: parseOptionsText_(it.optionsText), isDrink: typeof it.isDrink === 'boolean' ? it.isDrink : undefined, isAddon: typeof it.isAddon === 'boolean' ? it.isAddon : undefined,
+        desc: it.desc || '', setDrink: parseSetDrinkText_(it.setDrinkText), temps: it.temps };
     }));
   }
 
@@ -1174,14 +1227,16 @@
   }
   function toDraftItems(items) {
     return (items || []).map(function (it) {
-      return { name: it.name, price: it.price, category: it.category || '', optionsText: optionsToText_(it.options), isDrink: typeof it.isDrink === 'boolean' ? it.isDrink : undefined, isAddon: typeof it.isAddon === 'boolean' ? it.isAddon : undefined };
+      return { name: it.name, price: it.price, category: it.category || '', optionsText: optionsToText_(it.options), isDrink: typeof it.isDrink === 'boolean' ? it.isDrink : undefined, isAddon: typeof it.isAddon === 'boolean' ? it.isAddon : undefined,
+        desc: it.desc || '', setDrinkText: setDrinkToText_(it.setDrink), temps: Array.isArray(it.temps) ? it.temps.slice() : undefined };
     });
   }
 
   function publish() {
     var d = S.draft;
     var items = d.items.map(function (it) {
-      return { name: it.name, price: it.price === '' ? null : it.price, category: it.category, options: parseOptionsText_(it.optionsText), isDrink: typeof it.isDrink === 'boolean' ? it.isDrink : undefined, isAddon: typeof it.isAddon === 'boolean' ? it.isAddon : undefined };
+      return { name: it.name, price: it.price === '' ? null : it.price, category: it.category, options: parseOptionsText_(it.optionsText), isDrink: typeof it.isDrink === 'boolean' ? it.isDrink : undefined, isAddon: typeof it.isAddon === 'boolean' ? it.isAddon : undefined,
+        desc: it.desc || '', setDrink: parseSetDrinkText_(it.setDrinkText), temps: it.temps };
     });
     var clean = normalizeItems_(items);
     if (!clean.length) return toast('請至少輸入一個品項');
@@ -1535,7 +1590,8 @@
       e.recognized.forEach(function (n) {
         var idx = -1;
         merged.forEach(function (o, i) { if (cleanText_(o.name).toLowerCase() === cleanText_(n.name).toLowerCase()) idx = i; });
-        if (idx >= 0) merged[idx] = { name: n.name, price: n.price, category: n.category || merged[idx].category, optionsText: n.optionsText, isDrink: typeof n.isDrink === 'boolean' ? n.isDrink : merged[idx].isDrink, isAddon: typeof n.isAddon === 'boolean' ? n.isAddon : merged[idx].isAddon };
+        if (idx >= 0) merged[idx] = { name: n.name, price: n.price, category: n.category || merged[idx].category, optionsText: n.optionsText, isDrink: typeof n.isDrink === 'boolean' ? n.isDrink : merged[idx].isDrink, isAddon: typeof n.isAddon === 'boolean' ? n.isAddon : merged[idx].isAddon,
+          desc: n.desc || merged[idx].desc || '', setDrinkText: n.setDrinkText || merged[idx].setDrinkText || '', temps: n.temps || merged[idx].temps };
         else merged.push(n);
       });
       e.items = merged;
@@ -1620,12 +1676,18 @@
         renderPick(); break;
       case 'switchMenu': switchMenu_(el.dataset.id); break;
       case 'ice': pick.note = document.getElementById('pickNote').value; pick.ice = pick.ice === el.dataset.v ? '' : el.dataset.v; renderPick(); break;
+      case 'sdSize': pick.note = document.getElementById('pickNote').value; pick.sd.size = el.dataset.v; renderPick(); break;
+      case 'sdTemp': pick.note = document.getElementById('pickNote').value; pick.sd.temp = pick.sd.temp === el.dataset.v ? '' : el.dataset.v; renderPick(); break;
       case 'pq': pick.note = document.getElementById('pickNote').value; pick.qty = Math.max(1, Math.min(50, pick.qty + Number(el.dataset.d))); renderPick(); break;
       case 'addLine':
         if (pick.it.options && pick.it.options.length && !pick.option && !hasStandardOption_(pick.it)) { toast('請選一個規格'); break; }
         if (pick.drink && !(pick.sweet && pick.ice)) {
           pick.note = document.getElementById('pickNote').value; pick.warn = true; renderPick();
           toast('飲料請選甜度和冰塊'); break;
+        }
+        if (pick.sd && !pick.sd.temp) {
+          pick.note = document.getElementById('pickNote').value; pick.warn = true; renderPick();
+          toast('請選套餐飲料的冰／溫／熱'); break;
         }
         addLine(); break;
       case 'closeSheet': closeSheet(); break;
@@ -1721,6 +1783,14 @@
       var tgd = editTarget_(t.dataset.scope);
       tgd.items[Number(t.dataset.i)].isDrink = !!t.checked;
       tgd.dirty = true; saveEditTarget_(t.dataset.scope);
+    } else if (t.dataset && t.dataset.temp) {
+      var tgt = editTarget_(t.dataset.scope);
+      var ti = tgt.items[Number(t.dataset.i)];
+      var cur = drinkTemps_(ti).filter(function (x) { return x !== t.dataset.temp; });
+      if (t.checked) cur.push(t.dataset.temp);
+      // 全部勾掉沒有意義，當作三種都可以
+      ti.temps = cleanTemps_(cur) || undefined;
+      tgt.dirty = true; saveEditTarget_(t.dataset.scope); render();
     } else if (t.dataset && t.dataset.addon) {
       var tga = editTarget_(t.dataset.scope);
       var ai = tga.items[Number(t.dataset.i)];
@@ -1735,6 +1805,13 @@
     } else if (t.id === 'storePhotoInput' || t.id === 'photoInput') {
       dbg_('change 事件：' + t.id + ' files=' + (t.files ? t.files.length : '?'));
       handlePhotoPicked_(t);
+    } else if (t.id === 'sdSelect' && pick && pick.sd) {
+      // 換飲料：杯型回到那杯的預設（中杯），溫度如果那杯沒有就清掉
+      var nd = itemById(t.value);
+      pick.note = (document.getElementById('pickNote') || {}).value || pick.note;
+      pick.sd.id = t.value; pick.sd.size = nd ? defaultOption_(nd) : '';
+      if (nd && drinkTemps_(nd).indexOf(pick.sd.temp) < 0) pick.sd.temp = '';
+      renderPick();
     } else if (t.id === 'sumMenu') {
       S.sumMenuId = t.value; S.sumPicked = true; S.sum = null; loadSummary();
     }

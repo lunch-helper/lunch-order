@@ -15,7 +15,12 @@
     { name: '古早味紅茶', price: 25, category: '飲料', options: [{ name: '無糖', add: 0 }, { name: '微糖', add: 0 }] },
     { name: '特選牛雙寶', price: 178, category: '主廚推薦', options: [{ name: '麵', add: 0 }, { name: '粄條', add: 0 }, { name: '手工麵疙瘩', add: 10 }] },
     { name: '珍珠奶茶', price: 45, category: '飲料' },
-    { name: '茶葉蛋', price: 15, category: '小菜' }
+    { name: '茶葉蛋', price: 15, category: '小菜' },
+    // 早餐店的套餐：附中杯紅茶，可以換飲料、換大杯（補差價）
+    { name: '特製總匯套餐', price: 110, category: '套餐', desc: '全麥吐司＋薯餅，附中杯紅茶，飲料升級需補差價', setDrink: { name: '錫蘭紅茶', price: 25 } },
+    { name: '錫蘭紅茶', price: 25, category: '早餐飲料', isDrink: true, temps: ['冰', '溫', '熱'], options: [{ name: '中', add: 0 }, { name: '大', add: 5 }] },
+    { name: '鮮奶茶', price: 35, category: '早餐飲料', isDrink: true, temps: ['冰', '溫', '熱'], options: [{ name: '中', add: 0 }, { name: '大', add: 10 }] },
+    { name: '可樂', price: 25, category: '早餐飲料', isDrink: true, temps: ['冰'] }
   ]);
   // 第二份菜單：飲料店（有加料區），示範同時開好幾份菜單
   var drinkItems = normalizeItems_([

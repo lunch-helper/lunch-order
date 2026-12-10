@@ -182,10 +182,109 @@ function addonText_(l) {
 var DRINK_SWEET_ = ['無糖', '微糖（3分）', '半糖', '少糖（7分）', '全糖'];
 var DRINK_ICE_ = ['去冰', '微冰', '少冰', '正常冰'];
 
+var DRINK_TEMPS_ = ['冰', '溫', '熱'];
+
 /** 甜度／冰塊：只接受清單裡的值，空白或看不懂的值當成沒選 */
 function cleanDrinkChoice_(v, list) {
   var t = cleanText_(v, 20);
   return list.indexOf(t) >= 0 ? t : '';
+}
+
+/** 飲料可以選的溫度（菜單上寫的「冰/溫/熱」）。沒設定 = 三種都可以 */
+function drinkTemps_(it) {
+  var t = (it && Array.isArray(it.temps)) ? it.temps.filter(function (x) { return DRINK_TEMPS_.indexOf(x) >= 0; }) : [];
+  return t.length ? t : DRINK_TEMPS_.slice();
+}
+/** 整理溫度清單：只留冰/溫/熱、照固定順序；三種都有（或沒填）就不存，用預設 */
+function cleanTemps_(v) {
+  var raw = Array.isArray(v) ? v : (typeof v === 'string' ? v.split(/[\s,，、\/]+/) : []);
+  var set = {};
+  raw.forEach(function (x) { var t = cleanText_(x, 4).replace(/^(冰的|冰飲)$/, '冰').replace(/^(熱的|熱飲)$/, '熱'); if (DRINK_TEMPS_.indexOf(t) >= 0) set[t] = 1; });
+  var out = DRINK_TEMPS_.filter(function (t) { return set[t]; });
+  return out.length && out.length < DRINK_TEMPS_.length ? out : null;
+}
+/**
+ * 飲料的「冰塊／溫度」選項：可以冰的列出冰塊程度（去冰…正常冰），再加上「溫」「熱」（菜單上有寫才有）。
+ * 例：冰/溫/熱 → 去冰、微冰、少冰、正常冰、溫、熱；只有冰 → 去冰…正常冰；只有熱 → 熱
+ */
+function drinkIceChoices_(it) {
+  var temps = drinkTemps_(it);
+  return (temps.indexOf('冰') >= 0 ? DRINK_ICE_.slice() : []).concat(temps.filter(function (t) { return t !== '冰'; }));
+}
+
+/**
+ * 套餐附的飲料（setDrink）：{ name: '錫蘭紅茶', price: 25 }，price 是那杯飲料的中杯價，用來算升級差價。
+ * 點套餐時可以換成菜單上的其他飲料、換大杯：加價 = 換的那杯價格 − price（不會變便宜）。
+ */
+function cleanSetDrink_(v) {
+  if (typeof v === 'string') v = parseSetDrinkText_(v);
+  if (!v || typeof v !== 'object') return null;
+  var name = cleanText_(v.name, 20);
+  if (!name) return null;
+  return { name: name, price: toPrice_(v.price) };
+}
+/** 核對畫面用的文字：「錫蘭紅茶 25」⇄ { name, price } */
+function setDrinkToText_(sd) {
+  if (!sd || !sd.name) return '';
+  return sd.name + (sd.price !== null && sd.price !== undefined ? ' ' + sd.price : '');
+}
+function parseSetDrinkText_(text) {
+  var t = cleanText_(text, 40);
+  if (!t) return null;
+  var m = t.match(/^(.*?)[\s$＄]*([0-9０-９]+)\s*元?$/);
+  if (m && cleanText_(m[1])) return { name: cleanText_(m[1], 20), price: toPrice_(m[2]) };
+  return { name: cleanText_(t, 20), price: null };
+}
+/** 菜單上可以當套餐飲料的品項（飲料、不是加料） */
+function menuDrinks_(items) {
+  return (items || []).filter(function (x) { return !isAddonItem_(x) && isDrinkItem_(x); });
+}
+/** 套餐附的那杯飲料在菜單上是哪一項：同名優先，其次品名包含（例如「紅茶」→「錫蘭紅茶」） */
+function setDrinkItem_(it, items) {
+  var sd = it && it.setDrink;
+  if (!sd) return null;
+  var drinks = menuDrinks_(items), n = cleanText_(sd.name).toLowerCase();
+  var exact = drinks.filter(function (d) { return cleanText_(d.name).toLowerCase() === n; })[0];
+  if (exact) return exact;
+  return drinks.filter(function (d) { var dn = cleanText_(d.name).toLowerCase(); return dn.indexOf(n) >= 0 || n.indexOf(dn) >= 0; })[0] || null;
+}
+/** 套餐飲料的基本價（算差價用）：有寫就用寫的，沒寫就用菜單上那杯飲料的價格 */
+function setDrinkBase_(it, items) {
+  var sd = it && it.setDrink;
+  if (!sd) return 0;
+  if (sd.price !== null && sd.price !== undefined) return sd.price;
+  var d = setDrinkItem_(it, items);
+  return d ? (d.price || 0) : 0;
+}
+/**
+ * 決定套餐的飲料。want: { id, size, temp }（id 空白 = 套餐原本附的那杯）
+ * 回傳 { id, name, size, temp, add }，add 是升級加價；不是套餐回傳 null。
+ * 舊版網頁不會送 want：用套餐原本附的那杯、溫度空白。
+ */
+function resolveSetDrink_(it, items, want) {
+  if (!it || !it.setDrink) return null;
+  want = want && typeof want === 'object' ? want : {};
+  var def = setDrinkItem_(it, items);
+  var d = def;
+  var wid = cleanText_(want.id, 20);
+  if (wid && (!def || wid !== def.id)) {
+    d = menuDrinks_(items).filter(function (x) { return x.id === wid; })[0];
+    if (!d) throw new Error('「' + it.name + '」的套餐飲料找不到，請重新選擇');
+  }
+  if (!d) {
+    // 菜單上找不到套餐附的飲料：只能選溫度，不能升級
+    var t0 = cleanDrinkChoice_(want.temp, DRINK_TEMPS_);
+    return { id: '', name: it.setDrink.name, size: '', temp: t0, add: 0 };
+  }
+  var r = resolveOption_(d, want.size);
+  var temp = cleanDrinkChoice_(want.temp, drinkTemps_(d));
+  var add = Math.max(0, (d.price || 0) + r.add - setDrinkBase_(it, items));
+  return { id: d.id, name: d.name, size: r.option, temp: temp, add: add };
+}
+/** 套餐飲料的文字，例如「＋鮮奶茶（大） 冰」 */
+function setDrinkText_(sd) {
+  if (!sd || !sd.name) return '';
+  return '＋' + sd.name + (sd.size ? '（' + sd.size + '）' : '') + (sd.temp ? ' ' + sd.temp : '');
 }
 
 /** 整理菜單品項，重新編號 id（i1, i2, ...）。發布後菜單就不再修改，所以 id 穩定。 */
@@ -221,6 +320,13 @@ function normalizeItems_(items) {
     if (drink !== null) item.isDrink = drink;
     var addon = toBoolOrNull_(it.isAddon);
     if (addon !== null) item.isAddon = addon;
+    // 說明（套餐內容、附餐…）、套餐附的飲料、飲料可選的溫度：有才存
+    var desc = cleanText_(it.desc, 100);
+    if (desc) item.desc = desc;
+    var sd = cleanSetDrink_(it.setDrink);
+    if (sd) item.setDrink = sd;
+    var temps = cleanTemps_(it.temps);
+    if (temps) item.temps = temps;
     out.push(item);
   });
   return out;
@@ -247,7 +353,9 @@ function sanitizeLines_(lines, items) {
     // 飲料的甜度／冰塊：只有飲料品項才保留；不是清單裡的值就當成沒選
     var drink = isDrinkItem_(it);
     var sweet = drink ? cleanDrinkChoice_(l.sweet, DRINK_SWEET_) : '';
-    var ice = drink ? cleanDrinkChoice_(l.ice, DRINK_ICE_) : '';
+    var ice = drink ? cleanDrinkChoice_(l.ice, drinkIceChoices_(it)) : '';
+    // 套餐飲料：換飲料、換大杯的差價算在這一份上
+    var setDrink = resolveSetDrink_(it, items, l.setDrink);
     // 加料：只接受這份菜單上的加料品項，價格用菜單上的
     var addons = [], seenA = {};
     var wanted = Array.isArray(l.addons) ? l.addons : [];
@@ -264,8 +372,9 @@ function sanitizeLines_(lines, items) {
       addons.sort(function (x, y) { return pos[x.id] - pos[y.id]; });
     }
     var addSum = addons.reduce(function (t, a) { return t + a.price; }, 0);
-    var unit = (it.price || 0) + add + addSum;
-    var key = it.id + '|' + option + '|' + note + '|' + sweet + '|' + ice + '|' + addons.map(function (a) { return a.id; }).join(',');
+    var unit = (it.price || 0) + add + addSum + (setDrink ? setDrink.add : 0);
+    var key = it.id + '|' + option + '|' + note + '|' + sweet + '|' + ice + '|' + addons.map(function (a) { return a.id; }).join(',') +
+      (setDrink ? '|' + setDrink.id + '|' + setDrink.size + '|' + setDrink.temp : '');
     if (merged[key]) {
       merged[key].qty += qty;
       merged[key].subtotal = merged[key].qty * merged[key].unitPrice;
@@ -277,6 +386,7 @@ function sanitizeLines_(lines, items) {
       if (sweet) merged[key].sweet = sweet;
       if (ice) merged[key].ice = ice;
       if (addons.length) merged[key].addons = addons;
+      if (setDrink) merged[key].setDrink = setDrink;
       out.push(merged[key]);
     }
   });
@@ -419,8 +529,8 @@ function buildUnpaidText_(menu, summary) {
 
 /** 一行訂單的名稱：品名（規格） 甜度 冰塊，例如「珍珠奶茶（大） 半糖 少冰」 */
 function lineLabel_(l) {
-  var a = addonText_(l);
-  return l.name + (l.option ? '（' + l.option + '）' : '') + (l.sweet ? ' ' + l.sweet : '') + (l.ice ? ' ' + l.ice : '') + (a ? ' ' + a : '');
+  var a = addonText_(l), sd = setDrinkText_(l.setDrink);
+  return l.name + (l.option ? '（' + l.option + '）' : '') + (l.sweet ? ' ' + l.sweet : '') + (l.ice ? ' ' + l.ice : '') + (a ? ' ' + a : '') + (sd ? ' ' + sd : '');
 }
 
 /** 飲料客製（甜度、冰塊）的文字，例如「半糖 少冰」 */
@@ -442,7 +552,8 @@ function computeSummary_(menuItems, orders) {
       var amt = 0;
       (o.lines || []).forEach(function (l) {
         var key = l.itemId + '|' + (l.option || '') + '|' + (l.sweet || '') + '|' + (l.ice || '') + '|' +
-          ((l.addons || []).map(function (a) { return a.id; }).join(','));
+          ((l.addons || []).map(function (a) { return a.id; }).join(',')) +
+          (l.setDrink ? '|' + l.setDrink.id + '|' + (l.setDrink.size || '') + '|' + (l.setDrink.temp || '') + '|' + l.setDrink.name : '');
         var g = groups[key];
         if (!g) {
           g = groups[key] = {
@@ -666,6 +777,9 @@ if (typeof module !== 'undefined' && module.exports) {
     normalizeItems_: normalizeItems_, sanitizeLines_: sanitizeLines_, computeSummary_: computeSummary_,
     buildCallText_: buildCallText_, buildStatsText_: buildStatsText_, parseCutoff_: parseCutoff_,
     formatTime_: formatTime_, formatDate_: formatDate_, toLocalInput_: toLocalInput_, menuIsOpen_: menuIsOpen_,
+    drinkTemps_: drinkTemps_, cleanTemps_: cleanTemps_, drinkIceChoices_: drinkIceChoices_, cleanSetDrink_: cleanSetDrink_,
+    setDrinkToText_: setDrinkToText_, parseSetDrinkText_: parseSetDrinkText_, menuDrinks_: menuDrinks_, setDrinkItem_: setDrinkItem_,
+    setDrinkBase_: setDrinkBase_, resolveSetDrink_: resolveSetDrink_, setDrinkText_: setDrinkText_,
     payStatusOf_: payStatusOf_, paidAmountOf_: paidAmountOf_, payBalance_: payBalance_, carryPayment_: carryPayment_, payTotals_: payTotals_, validatePayImage_: validatePayImage_, splitChunks_: splitChunks_, cleanPayInput_: cleanPayInput_,
     buildUnpaidText_: buildUnpaidText_,
     parseGeminiJson_: parseGeminiJson_, lineLabel_: lineLabel_, defaultOption_: defaultOption_, hasStandardOption_: hasStandardOption_,

@@ -85,3 +85,60 @@ test('Gemini：提示詞和 schema 有 isDrink', () => {
   assert.ok(/isDrink：這個品項是不是「飲料」/.test(src));
   assert.ok(/isDrink: \{ type: 'BOOLEAN'/.test(src));
 });
+
+test('套餐飲料：附中杯紅茶，可換飲料、換大杯（補差價）、選冰溫熱', () => {
+  const C2 = require('./load').loadCore();
+  const items = C2.normalizeItems_([
+    { name: '特製總匯', price: 110, category: '套餐', desc: '  附中杯紅茶，飲料升級需補差價 ', setDrink: { name: '紅茶', price: null } },
+    { name: '錫蘭紅茶', price: 25, category: '飲料', isDrink: true, temps: ['冰', '溫', '熱'], options: [{ name: '中', add: 0 }, { name: '大', add: 5 }] },
+    { name: '鮮奶茶', price: 35, category: '飲料', isDrink: true, temps: '冰/溫/熱', options: [{ name: '中', add: 0 }, { name: '大', add: 10 }] },
+    { name: '可樂', price: 25, category: '飲料', isDrink: true, temps: ['冰'] },
+    { name: '蛋餅', price: 35, category: '蛋餅' }
+  ]);
+  const [set, tea, milk, cola] = items;
+  assert.strictEqual(set.desc, '附中杯紅茶，飲料升級需補差價');
+  assert.deepStrictEqual(set.setDrink, { name: '紅茶', price: null });
+  assert.strictEqual(tea.temps, undefined, '三種都有就不存（預設）');
+  assert.deepStrictEqual(cola.temps, ['冰']);
+  assert.strictEqual(C2.setDrinkItem_(set, items).id, tea.id, '「紅茶」對到「錫蘭紅茶」');
+  assert.strictEqual(C2.setDrinkBase_(set, items), 25, '沒寫價格就用飲料區的價格');
+  // 冰塊／溫度選項
+  assert.deepStrictEqual(C2.drinkIceChoices_(tea), ['去冰', '微冰', '少冰', '正常冰', '溫', '熱']);
+  assert.deepStrictEqual(C2.drinkIceChoices_(cola), ['去冰', '微冰', '少冰', '正常冰']);
+  assert.deepStrictEqual(C2.drinkIceChoices_({ temps: ['熱'] }), ['熱']);
+
+  const order = (sd, qty = 1) => C2.sanitizeLines_([{ itemId: set.id, qty, setDrink: sd }], items);
+  // 原本的中杯紅茶：不加錢
+  let r = order({ id: tea.id, size: '中', temp: '熱' });
+  assert.strictEqual(r.amount, 110);
+  assert.deepStrictEqual(r.lines[0].setDrink, { id: tea.id, name: '錫蘭紅茶', size: '中', temp: '熱', add: 0 });
+  assert.strictEqual(C2.lineLabel_(r.lines[0]), '特製總匯 ＋錫蘭紅茶（中） 熱');
+  // 大杯紅茶 +5、中杯鮮奶茶 +10、大杯鮮奶茶 +20
+  assert.strictEqual(order({ id: tea.id, size: '大', temp: '冰' }).amount, 115);
+  assert.strictEqual(order({ id: milk.id, size: '中', temp: '溫' }).amount, 120);
+  assert.strictEqual(order({ id: milk.id, size: '大', temp: '冰' }, 2).amount, 260);
+  // 可樂沒有熱的 → 溫度當作沒選
+  assert.strictEqual(order({ id: cola.id, temp: '熱' }).lines[0].setDrink.temp, '');
+  // 換成不是飲料的品項 → 錯誤；舊版網頁沒送 → 用套餐附的那杯
+  assert.throws(() => order({ id: items[4].id, temp: '冰' }), /套餐飲料/);
+  assert.deepStrictEqual(order(undefined).lines[0].setDrink, { id: tea.id, name: '錫蘭紅茶', size: '中', temp: '', add: 0 });
+  // 不同飲料分開統計、打電話文字寫得出來
+  const lines = C2.sanitizeLines_([
+    { itemId: set.id, qty: 1, setDrink: { id: tea.id, size: '中', temp: '冰' } },
+    { itemId: set.id, qty: 1, setDrink: { id: milk.id, size: '大', temp: '熱' } },
+    { itemId: set.id, qty: 1, setDrink: { id: tea.id, size: '中', temp: '冰' } }
+  ], items).lines;
+  assert.strictEqual(lines.length, 2, '同樣的組合合併');
+  const s = C2.computeSummary_(items, [{ userId: 'U1', name: '小美', lines, amount: 350, updatedAt: 1 }]);
+  assert.strictEqual(s.items.length, 2);
+  const call = C2.buildCallText_({ store: '早餐店', cutoff: Date.UTC(2026, 11, 9, 2, 30) }, s);
+  assert.match(call, /特製總匯 ＋錫蘭紅茶（中） 冰 ×2/);
+  assert.match(call, /特製總匯 ＋鮮奶茶（大） 熱 ×1/);
+  // 沒有附飲料的品項：送了 setDrink 也忽略
+  assert.strictEqual(C2.sanitizeLines_([{ itemId: items[4].id, qty: 1, setDrink: { id: tea.id } }], items).lines[0].setDrink, undefined);
+  // 核對畫面的文字
+  assert.strictEqual(C2.setDrinkToText_({ name: '錫蘭紅茶', price: 25 }), '錫蘭紅茶 25');
+  assert.deepStrictEqual(C2.parseSetDrinkText_('錫蘭紅茶 25'), { name: '錫蘭紅茶', price: 25 });
+  assert.deepStrictEqual(C2.parseSetDrinkText_('紅茶'), { name: '紅茶', price: null });
+  assert.strictEqual(C2.parseSetDrinkText_(''), null);
+});

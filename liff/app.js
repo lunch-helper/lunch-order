@@ -8,7 +8,7 @@
   var $sheet = document.getElementById('sheet');
 
 
-  var APP_BUILD = '20261210-1641';
+  var APP_BUILD = '20261210-1741';
   var pickerPending_ = false;
 
   /* ---------------- 除錯紀錄（給 iPhone 拍照問題用） ---------------- */
@@ -189,7 +189,7 @@
       S.menus = r.admin.menus || [];
       S.stores = r.admin.stores || [];
       S.groups = r.admin.groups || [];
-      if (!S.sumMenuId && S.menus[0]) S.sumMenuId = (S.menus.filter(function (m) { return m.open; })[0] || S.menus[0]).menuId;
+      pickSumMenu_();
       if (!fromCache) S.adminLoadedAt = Date.now();
     }
     renderMe();
@@ -276,9 +276,15 @@
     var cur = S.menu ? S.menu.menuId : '';
     var last = '';
     try { last = localStorage.getItem(LAST_MENU_KEY) || ''; } catch (e) {}
+    var now = Date.now();
+    // 過了截止時間就當作已截止（手機裡記住的舊資料，「開放中」可能已經過時）
+    list.forEach(function (x) { if (x.menu && x.menu.open && Number(x.menu.cutoff) && x.menu.cutoff <= now) x.menu.open = false; });
     var has = function (id) { return id && list.some(function (x) { return x.menu.menuId === id; }); };
-    var pickId = has(wantId) ? wantId : has(cur) ? cur : has(last) ? last :
-      ((list.filter(function (x) { return x.menu.open; })[0] || list[0] || { menu: {} }).menu.menuId);
+    var isOpen = function (id) { return id && list.some(function (x) { return x.menu.menuId === id && x.menu.open; }); };
+    var firstOpen = (list.filter(function (x) { return x.menu.open; })[0] || { menu: {} }).menu.menuId;
+    // 順序：分享連結指定的 → 正在看、而且還開著的 → 上次看、而且還開著的 → 第一份開放中的 → 剛剛看的 → 第一份
+    var pickId = has(wantId) ? wantId : isOpen(cur) ? cur : isOpen(last) ? last : firstOpen ? firstOpen :
+      has(cur) ? cur : has(last) ? last : (list[0] || { menu: {} }).menu.menuId;
     var e = list.filter(function (x) { return x.menu.menuId === pickId; })[0];
     if (e) setMenu(e.menu, e.myOrder); else setMenu(null, null);
   }
@@ -740,10 +746,26 @@
   function loadMenus() {
     return api('listMenus').then(function (r) {
       S.menus = r.menus || [];
-      if (!S.sumMenuId && S.menus[0]) S.sumMenuId = (S.menus.filter(function (m) { return m.open; })[0] || S.menus[0]).menuId;
+      pickSumMenu_(true);
       if (S.adminView === 'summary') loadSummary();
       else if (S.tab === 'admin') render();
     }).catch(function (e) { toast(e.message, 4000); });
+  }
+  /**
+   * 統計頁要看哪一份菜單：自己在下拉選單選過的照選；沒選過就優先開放中的，
+   * 之前選的那份已經截止、又有別份開放中，就自動換過去。
+   * noLoad：呼叫的人自己會載入統計
+   */
+  function pickSumMenu_(noLoad) {
+    if (!S.menus.length) return;
+    var now = Date.now();
+    S.menus.forEach(function (m) { if (m.open && Number(m.cutoff) && m.cutoff <= now) m.open = false; });
+    var curM = S.menus.filter(function (m) { return m.menuId === S.sumMenuId; })[0];
+    if (curM && (S.sumPicked || curM.open)) return;
+    var next = (S.menus.filter(function (m) { return m.open; })[0] || curM || S.menus[0]).menuId;
+    if (next === S.sumMenuId) return;
+    S.sumMenuId = next; S.sum = null;
+    if (!noLoad && S.tab === 'admin' && S.adminView === 'summary') loadSummary();
   }
   function loadSummary() {
     if (!S.sumMenuId) { render(); return; }
@@ -798,6 +820,43 @@
     }));
   }
 
+  /* 發布頁的「常用店家」「複製之前的菜單」：可以收起來（預設收起，手機記住），超過 8 個有搜尋框 */
+  var PUB_OPEN_KEY = 'lunch_pub_open';
+  function pubOpen_(k) {
+    try { return (JSON.parse(localStorage.getItem(PUB_OPEN_KEY) || '{}') || {})[k] === true; } catch (e) { return false; }
+  }
+  function togglePubOpen_(k) {
+    var o = {};
+    try { o = JSON.parse(localStorage.getItem(PUB_OPEN_KEY) || '{}') || {}; } catch (e) {}
+    o[k] = !o[k];
+    try { localStorage.setItem(PUB_OPEN_KEY, JSON.stringify(o)); } catch (e) {}
+    render();
+  }
+  function foldCardHtml_(k, title, chips, hint) {
+    var open = pubOpen_(k);
+    var h = '<div class="card fold"><button class="foldhead" data-act="pubFold" data-k="' + k + '" aria-expanded="' + open + '">' +
+      '<span>' + title + '（' + chips.length + '）</span><span class="muted">' + (open ? '收起 ▾' : '展開 ▸') + '</span></button>';
+    if (!open) return h + '</div>';
+    if (chips.length > 8) h += '<input class="txt" type="search" data-pubsearch="' + k + '" placeholder="搜尋店名" style="margin-top:8px">';
+    return h + '<div class="storechips" data-chips="' + k + '">' + chips.join('') + '</div>' +
+      '<p class="muted small nofound hidden" data-nofound="' + k + '">找不到這家店</p>' +
+      '<p class="muted small">' + hint + '</p></div>';
+  }
+  /** 搜尋只隱藏不符合的按鈕，不重畫畫面（重畫會讓輸入框失去焦點） */
+  function filterPubChips_(k, q) {
+    q = cleanText_(q).toLowerCase();
+    var box = document.querySelector('[data-chips="' + k + '"]');
+    if (!box) return;
+    var shown = 0;
+    Array.prototype.forEach.call(box.children, function (b) {
+      var ok = !q || String(b.getAttribute('data-name') || '').toLowerCase().indexOf(q) >= 0;
+      b.style.display = ok ? '' : 'none';
+      if (ok) shown++;
+    });
+    var nf = document.querySelector('[data-nofound="' + k + '"]');
+    if (nf) nf.classList.toggle('hidden', shown > 0);
+  }
+
   function publishHtml() {
     var d = S.draft, h = '';
     if (S.published) {
@@ -828,22 +887,22 @@
       return h;
     }
     if (S.stores.length) {
-      h += '<div class="card"><h2>⭐ 常用店家</h2><div class="storechips">' + S.stores.map(function (st) {
-        return '<button class="btn sm" data-act="useStore" data-id="' + esc(st.storeId) + '">' + esc(st.name) + ' <span class="muted small">' + st.itemCount + ' 項</span></button>';
-      }).join('') + '</div><p class="muted small">點一下就帶入那家的菜單，只要設定截止時間就能發布。</p></div>';
+      h += foldCardHtml_('stores', '⭐ 常用店家', S.stores.map(function (st) {
+        return '<button class="btn sm" data-act="useStore" data-id="' + esc(st.storeId) + '" data-name="' + esc(st.name) + '">' + esc(st.name) + ' <span class="muted small">' + st.itemCount + ' 項</span></button>';
+      }), '點一下就帶入那家的菜單，只要設定截止時間就能發布。');
     }
     // 複製之前的菜單：同一家店只列最近那一份
     var seenStore = {}, past = S.menus.filter(function (m) {
       var k = cleanText_(m.store).toLowerCase();
       if (seenStore[k]) return false;
       seenStore[k] = true; return true;
-    }).slice(0, 8);
+    });
     if (past.length) {
-      h += '<div class="card"><h2>📋 複製之前的菜單</h2><div class="storechips">' + past.map(function (m) {
-        return '<button class="btn sm" data-act="copyMenu" data-id="' + esc(m.menuId) + '"' + (S.copyingMenu ? ' disabled' : '') + '>' +
+      h += foldCardHtml_('past', '📋 複製之前的菜單', past.map(function (m) {
+        return '<button class="btn sm" data-act="copyMenu" data-id="' + esc(m.menuId) + '" data-name="' + esc(m.store) + '"' + (S.copyingMenu ? ' disabled' : '') + '>' +
           (S.copyingMenu === m.menuId ? '<span class="spinner inline"></span> ' : '') + esc(m.store) +
           ' <span class="muted small">' + esc(formatDate_(m.cutoff)) + '</span></button>';
-      }).join('') + '</div><p class="muted small">帶入那份菜單的店名、電話、品項和價格，設定新的截止時間就能再開一次。</p></div>';
+      }), '帶入那份菜單的店名、電話、品項和價格，設定新的截止時間就能再開一次。');
     }
     h += '<div class="card"><h2>① 拍菜單，讓 AI 辨識</h2>' +
       '<label class="btn primary block" for="photoInput">📷 拍照或選照片</label>' +
@@ -865,7 +924,8 @@
       S.groups.map(function (g) { return '<option value="' + esc(g.groupId) + '"' + (d.pushGroupId === g.groupId ? ' selected' : '') + '>推播到：' + esc(g.name) + '</option>'; }).join('') +
       '</select><p class="muted small">推播會用掉 LINE 免費額度，群組有幾個人就算幾則。不推播的話，可以用「分享」按鈕或在群組輸入「今日菜單」，都不用錢。' +
       (S.groups.length ? '' : '<br>（機器人還沒加入任何群組，或群組裡還沒人說過話。）') + '</p>' +
-      '<button class="btn primary block" style="margin-top:10px" data-act="publish"' + (S.publishing ? ' disabled' : '') + '>' + (S.publishing ? '發布中…' : '🚀 發布今日菜單') + '</button></div>';
+      '<button class="btn primary block" style="margin-top:10px" data-act="publish"' + (S.publishing ? ' disabled' : '') + '>' + (S.publishing ? '發布中…' : '🚀 發布今日菜單') + '</button>' +
+      '<p class="muted small">只想先存菜單、還不發布？到上方「<a href="#" data-act="aview" data-v="stores">常用店家</a>」→「＋ 新增店家」→ 拍照讓 AI 辨識 → 儲存。之後在這頁點那家就能帶入。</p></div>';
     return h;
   }
 
@@ -1138,7 +1198,7 @@
       S.published = r.menu; S.publishedPush = r.push;
       S.publishedStore = { store: cleanText_(d.store, 40), phone: cleanText_(d.phone, 30), items: clean };
       S.savedStoreMsg = '';
-      S.sumMenuId = r.menu.menuId;
+      S.sumMenuId = r.menu.menuId; S.sumPicked = true;
       try { localStorage.setItem(LAST_MENU_KEY, r.menu.menuId); } catch (e) {}
       syncMenuEntry_(); setMenu(r.menu, null); reloadMenus_();
       S.draft = null; S.photo = null; persistPhoto_(); try { localStorage.removeItem('lunch_admin_draft'); } catch (e) {}
@@ -1541,6 +1601,7 @@
       if (ev.target === $sheet) closeSheet();
       return;
     }
+    if (el.tagName === 'A' && el.getAttribute('href') === '#') ev.preventDefault();
     var act = el.dataset.act;
     if (el.tagName === 'A') ev.preventDefault();
     switch (act) {
@@ -1614,6 +1675,7 @@
       case 'paySave': savePayMethod(); break;
       case 'payDelete': deletePayMethod(); break;
       case 'openLinePay': openLinePay(); break;
+      case 'pubFold': togglePubOpen_(el.dataset.k); break;
       case 'copyNote': {
         var pm = (S.payMethods || []).filter(function (x) { return x.payId === el.dataset.id; })[0];
         if (pm) copyText(pm.note); break;
@@ -1636,7 +1698,9 @@
 
   document.addEventListener('input', function (ev) {
     var t = ev.target;
-    if (t.dataset.pfield && S.payEdit) {
+    if (t.dataset.pubsearch) {
+      filterPubChips_(t.dataset.pubsearch, t.value);
+    } else if (t.dataset.pfield && S.payEdit) {
       S.payEdit[t.dataset.pfield] = t.value;
     } else if (t.dataset.sfield && S.storeEdit) {
       S.storeEdit[t.dataset.sfield] = t.value; S.storeEdit.dirty = true; saveStoreEdit();
@@ -1672,7 +1736,7 @@
       dbg_('change 事件：' + t.id + ' files=' + (t.files ? t.files.length : '?'));
       handlePhotoPicked_(t);
     } else if (t.id === 'sumMenu') {
-      S.sumMenuId = t.value; S.sum = null; loadSummary();
+      S.sumMenuId = t.value; S.sumPicked = true; S.sum = null; loadSummary();
     }
   });
 

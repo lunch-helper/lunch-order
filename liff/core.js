@@ -372,7 +372,8 @@ function sanitizeLines_(lines, items) {
       addons.sort(function (x, y) { return pos[x.id] - pos[y.id]; });
     }
     var addSum = addons.reduce(function (t, a) { return t + a.price; }, 0);
-    var unit = (it.price || 0) + add + addSum + (setDrink ? setDrink.add : 0);
+    // 減價規格（例如「小 -10」）打錯時不能讓單價變負的
+    var unit = Math.max(0, (it.price || 0) + add + addSum + (setDrink ? setDrink.add : 0));
     var key = it.id + '|' + option + '|' + note + '|' + sweet + '|' + ice + '|' + addons.map(function (a) { return a.id; }).join(',') +
       (setDrink ? '|' + setDrink.id + '|' + setDrink.size + '|' + setDrink.temp : '');
     if (merged[key]) {

@@ -264,7 +264,12 @@ function currentMenu_() {
 }
 
 function menuById_(id, fresh) {
-  if (!id) return currentMenu_();
+  if (!id) {
+    if (!fresh) return currentMenu_();
+    // 要寫入：不用快取，直接讀試算表裡最新的一份
+    var all = allMenus_().sort(function (a, b) { return b.createdAt - a.createdAt; });
+    return all[0] || null;
+  }
   var pickId = function (m) { return m.menuId === String(id); };
   // 要寫入的時候（fresh）不用快取，列號一定要是最新的
   var found = fresh ? null : recentMenus_().filter(pickId)[0];
@@ -334,8 +339,9 @@ function handleApi_(req) {
       case 'bootstrap': return apiBootstrap_(user, admin, req);
       case 'saveOrder': return apiSaveOrder_(user, req);
       case 'cancelOrder': return apiCancelOrder_(user, req);
-      case 'getPayInfo': return apiGetPayInfo_(req);
-      case 'getPayImages': return apiGetPayImages_(req);
+      // 收款資訊（銀行帳號、QR code）只給管理員和有點餐的人
+      case 'getPayInfo': return canSeePay_(user, admin, req) ? apiGetPayInfo_(req) : { ok: true, methods: [] };
+      case 'getPayImages': return canSeePay_(user, admin, req) ? apiGetPayImages_(req) : { ok: true, images: [] };
       case 'claimPaid': return apiClaimPaid_(user, req);
     }
     if (!admin) throw new Error('只有管理員可以使用這個功能');
@@ -399,6 +405,15 @@ function apiBootstrap_(user, admin, req) {
     r.admin = { menus: apiListMenus_().menus, stores: apiListStores_().stores, groups: apiListGroups_().groups };
   }
   return r;
+}
+
+/**
+ * 能不能看收款資訊：管理員，或在點餐頁列出的菜單（跟 bootstrap 同一套，含 req.menuId 指定的那份）有訂單的人。
+ * 只拿到點餐連結、沒有點餐的人看不到銀行帳號和收款碼。
+ */
+function canSeePay_(user, admin, req) {
+  if (admin) return true;
+  return apiGetMenu_(user, admin, req).menus.some(function (x) { return !!x.myOrder; });
 }
 
 function apiSaveOrder_(user, req) {
@@ -584,12 +599,13 @@ function pacificMidnightInTaipeiHour_(now) {
   // 美國夏令時間：3 月第二個星期日 ～ 11 月第一個星期日
   var d = new Date(now);
   var y = d.getUTCFullYear();
-  function nthSundayUtc(month, n) {
+  function nthSundayUtc(month, n, utcHour) {
     var first = new Date(Date.UTC(y, month, 1));
     var day = first.getUTCDay();
-    return Date.UTC(y, month, 1 + ((7 - day) % 7) + (n - 1) * 7, 10); // 當地 2~3 點 ≈ UTC 10 點
+    return Date.UTC(y, month, 1 + ((7 - day) % 7) + (n - 1) * 7, utcHour);
   }
-  var dstStart = nthSundayUtc(2, 2), dstEnd = nthSundayUtc(10, 1);
+  // 開始：當地 2:00 PST = UTC 10 點；結束：當地 2:00 PDT = UTC 9 點
+  var dstStart = nthSundayUtc(2, 2, 10), dstEnd = nthSundayUtc(10, 1, 9);
   var dst = now >= dstStart && now < dstEnd;
   return dst ? 15 : 16;
 }
@@ -922,6 +938,10 @@ function apiSetPaid_(req) {
   return withLock_(function () {
     var o = ordersFor_(req.menuId).filter(function (x) { return x.userId === String(req.userId); })[0];
     if (!o) throw new Error('找不到這個人的訂單');
+    // 管理員畫面上看到的金額（新版網頁會送）跟現在的訂單不一樣 = 同事剛改過訂單，不能照舊金額確認／退款
+    if (req.amount !== undefined && req.amount !== null && Number(req.amount) !== o.amount) {
+      throw new Error('這筆訂單剛剛改過（現在是 $' + o.amount + '），已重新整理，請再確認一次');
+    }
     var sh = sheet_(SHEET_ORDERS, ORDER_HEADERS);
     var paid = !!req.paid;
     // 取消了訂單、錢也退了（「已退款」）：這筆 $0 的訂單就刪掉

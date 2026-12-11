@@ -82,7 +82,9 @@ test('收款方式：存圖片（分段存進試算表、讀回來一模一樣�
   const row = gas.sheets.Payments.data[1];
   assert.ok(row.slice(5).every(c => typeof c === 'string' && c.length <= 45001), '每格不超過試算表上限');
   assert.strictEqual(row[5][0], 'x');
-  // 使用者讀得到
+  // 有點餐的使用者讀得到
+  const mm = api('tokAdmin', 'publishMenu', { store: '店', cutoff: future(), items: [{ name: '飯', price: 100 }] }).menu;
+  api('tokA', 'saveOrder', { menuId: mm.menuId, lines: [{ itemId: 'i1', qty: 1 }] });
   assert.strictEqual(api('tokA', 'getPayInfo').methods[0].image, img);
   // 編輯：不給圖片 → 保留
   const payId = r.methods[0].payId;
@@ -240,7 +242,9 @@ test('收款方式：LINE Pay 轉帳按鈕（只開按鈕不用圖片、舊版�
   const lp = r.methods.find(m => m.label === 'LINE Pay');
   assert.strictEqual(lp.linePay, true); assert.strictEqual(lp.linePayName, '柏全');
   assert.deepStrictEqual(gas.sheets.Payments.data[0].slice(8), ['linePay', 'linePayName'], '舊試算表自動補標題');
-  // 一般同事開頁（不含圖片的清單）也拿得到
+  // 有點餐的同事開頁（不含圖片的清單）也拿得到
+  const mm = api('tokAdmin', 'publishMenu', { store: '店', cutoff: future(), items: [{ name: '飯', price: 100 }] }).menu;
+  api('tokA', 'saveOrder', { menuId: mm.menuId, lines: [{ itemId: 'i1', qty: 1 }] });
   const meta = api('tokA', 'getPayInfo', { lazyPayImages: true }).methods.find(m => m.payId === lp.payId);
   assert.strictEqual(meta.linePay, true); assert.strictEqual(meta.linePayName, '柏全');
   // 舊版網頁編輯（沒送 linePay）→ 保留
@@ -338,4 +342,46 @@ test('付款：確認 $400 後加點 $140 → 只要補 $140；確認後已付 $
   sh.data[row][6] = true; sh.data[row][9] = ''; // 模擬舊版：已確認 $400、沒有 paidAmount
   mo = api('tokA', 'saveOrder', { menuId, lines: [{ itemId: a, qty: 1 }, { itemId: b, qty: 1 }] }).myOrder;
   assert.deepStrictEqual([mo.paidAmount, mo.due], [400, 140]);
+});
+
+test('確認收款／已退款：畫面上的金額跟訂單不一樣（同事剛改過）就拒絕，不會照新金額記成已收', () => {
+  const { api } = setup();
+  const menuId = api('tokAdmin', 'publishMenu', { store: '店', cutoff: future(), items: [{ name: 'A', price: 100 }, { name: 'B', price: 50 }] }).menu.menuId;
+  api('tokA', 'saveOrder', { menuId, lines: [{ itemId: 'i1', qty: 1 }] });
+  // 管理員看到 $100，同事加點變 $150
+  api('tokA', 'saveOrder', { menuId, lines: [{ itemId: 'i1', qty: 1 }, { itemId: 'i2', qty: 1 }] });
+  assert.match(api('tokAdmin', 'setPaid', { menuId, userId: 'Ua', paid: true, amount: 100 }).error, /剛剛改過/);
+  assert.strictEqual(api('tokA', 'getMenu').myOrder.payStatus, 'unpaid');
+  assert.ok(api('tokAdmin', 'setPaid', { menuId, userId: 'Ua', paid: true, amount: 150 }).ok);
+  assert.strictEqual(api('tokA', 'getMenu').myOrder.paidAmount, 150);
+  // 取消（待退 $150）→ 又重新點 $100；管理員照舊畫面（$0、待退款）按「已退款」→ 拒絕，不會把新訂單記成已付
+  api('tokA', 'cancelOrder', { menuId });
+  api('tokA', 'saveOrder', { menuId, lines: [{ itemId: 'i1', qty: 1 }] });
+  assert.match(api('tokAdmin', 'setPaid', { menuId, userId: 'Ua', paid: true, amount: 0 }).error, /剛剛改過/);
+  // 舊版網頁沒送 amount → 照舊
+  assert.ok(api('tokAdmin', 'setPaid', { menuId, userId: 'Ua', paid: true }).ok);
+});
+
+test('單價不會是負的：減價規格打錯也一樣', () => {
+  const items = C.normalizeItems_([{ name: '時價魚', price: null, options: '大, 小-10' }]);
+  const r = C.sanitizeLines_([{ itemId: 'i1', option: '小', qty: 2 }], items);
+  assert.strictEqual(r.lines[0].unitPrice, 0);
+  assert.strictEqual(r.amount, 0);
+  const ok = C.sanitizeLines_([{ itemId: 'i1', option: '小', qty: 1 }], C.normalizeItems_([{ name: '魚', price: 80, options: '大, 小-10' }]));
+  assert.strictEqual(ok.amount, 70, '正常的減價規格照算');
+});
+
+test('結單沒指定菜單：用試算表裡最新的一份，不用快取', () => {
+  const { api, gas } = setup();
+  const m = api('tokAdmin', 'publishMenu', { store: '店', cutoff: future(), items: [{ name: 'A', price: 100 }] }).menu;
+  api('tokA', 'getMenu'); // 快取起來
+  // 別的地方直接改了試算表（例如另一個請求重新開放、改了截止時間）
+  const row = gas.sheets.Menus.data[1];
+  const newCutoff = Number(row[4]) + 3600e3;
+  row[4] = newCutoff;
+  const r = api('tokAdmin', 'closeMenu', {});
+  assert.ok(r.ok, r.error);
+  assert.strictEqual(r.menu.menuId, m.menuId);
+  assert.strictEqual(Number(gas.sheets.Menus.data[1][4]), newCutoff, '沒有把快取裡的舊截止時間寫回去');
+  assert.strictEqual(gas.sheets.Menus.data[1][5], 'closed');
 });

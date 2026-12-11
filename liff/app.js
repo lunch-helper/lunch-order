@@ -367,7 +367,7 @@
     try { base = (it.price || 0) + resolveOption_(it, option).add; } catch (e) { base = it.price || 0; }
     var sdAdd = 0;
     try { var r = resolveSetDrink_(it, S.menu.items, setDrink); sdAdd = r ? r.add : 0; } catch (e) {}
-    return base + addonsSum_(addons) + sdAdd;
+    return Math.max(0, base + addonsSum_(addons) + sdAdd); // 跟後端一樣，單價不會是負的
   }
   /** 購物車裡套餐飲料的文字，例如「＋鮮奶茶（大） 冰」 */
   function cartSetDrinkText_(it, sd) {
@@ -582,7 +582,7 @@
   function loadPayMethods(force) {
     if (S.payLoading || (S.payMethods && !force)) return Promise.resolve();
     S.payLoading = true;
-    return api('getPayInfo', { lazyPayImages: true }).then(function (r) {
+    return api('getPayInfo', { lazyPayImages: true, menuId: S.menu && S.menu.menuId }).then(function (r) {
       S.payLoading = false; setPayMethods_(r.methods || []);
       refreshPayUi();
     }).catch(function (e) {
@@ -622,7 +622,7 @@
     if (changed) savePayImgCache_(c);
     if (missing.length && !payImgLoading) {
       payImgLoading = true;
-      api('getPayImages', { ids: missing }).then(function (r) {
+      api('getPayImages', { ids: missing, menuId: S.menu && S.menu.menuId }).then(function (r) {
         payImgLoading = false;
         var c2 = payImgCache_();
         (r.images || []).forEach(function (im) {
@@ -1321,13 +1321,14 @@
     var sm = S.sum && S.sum.summary;
     var p = sm && sm.people.filter(function (x) { return x.userId === uid; })[0];
     if (!p) return;
-    var prev = { paidAmount: payBalance_(p).paidAmount, confirmedAt: p.confirmedAt, idx: sm.people.indexOf(p) };
+    var prev = { paidAmount: payBalance_(p).paidAmount, confirmedAt: p.confirmedAt, idx: sm.people.indexOf(p), amount: p.amount };
     // 取消訂單的人退完款（「已退款」）：後端會刪掉這筆
     var removing = paid && !p.lines.length;
     if (removing) sm.people.splice(prev.idx, 1);
     else setPersonPaid_(p, paid ? p.amount : 0, paid ? Date.now() : 0);
     recomputePayTotals_(sm); render();
-    api('setPaid', { menuId: S.sumMenuId, userId: uid, paid: paid }).catch(function (e) {
+    // 送出畫面上看到的金額：同事剛好改了訂單的話，後端會拒絕，不會照新金額記成已收
+    api('setPaid', { menuId: S.sumMenuId, userId: uid, paid: paid, amount: prev.amount }).catch(function (e) {
       if (removing) sm.people.splice(prev.idx, 0, p);
       else setPersonPaid_(p, prev.paidAmount, prev.confirmedAt);
       recomputePayTotals_(sm); render();
@@ -1400,6 +1401,7 @@
       // 舊版後端不認得 linePay，回傳的資料裡不會有這個欄位
       var oldBackend = e.linePay && (r.methods || []).length && (r.methods || []).every(function (m) { return m.linePay === undefined; });
       toast(oldBackend ? '已儲存，但後端還是舊版，LINE Pay 轉帳按鈕要等 Apps Script 更新後才會出現' : '已儲存', oldBackend ? 6000 : undefined);
+      if (/剛剛改過/.test(e.message)) loadSummary();
     }).catch(function (err) { S.payBusy = false; render(); toast(err.message, 5000); });
   }
   /** 打開 LINE Pay 的轉帳好友清單（在 LINE 裡用新視窗開，點餐頁不會被關掉） */

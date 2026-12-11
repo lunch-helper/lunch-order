@@ -183,3 +183,12 @@ test('預設主模型是 gemini-3.5-flash-lite（沒設定 GEMINI_MODEL 時）',
   assert.ok(r.ok, r.error);
   assert.deepStrictEqual(calls(), ['gemini-3.5-flash-lite']);
 });
+
+test('每日額度重置時間：11 月夏令時間在 UTC 9 點結束（當地 2:00 PDT）', () => {
+  const { ctx } = setup(() => ok());
+  // 2026 年夏令時間：3/8 ～ 11/1
+  assert.strictEqual(ctx.pacificMidnightInTaipeiHour_(Date.UTC(2026, 10, 1, 8, 59)), 15);
+  assert.strictEqual(ctx.pacificMidnightInTaipeiHour_(Date.UTC(2026, 10, 1, 9, 30)), 16, '結束後那一小時已經是冬令時間');
+  assert.strictEqual(ctx.pacificMidnightInTaipeiHour_(Date.UTC(2026, 2, 8, 9, 59)), 16);
+  assert.strictEqual(ctx.pacificMidnightInTaipeiHour_(Date.UTC(2026, 2, 8, 10, 0)), 15);
+});

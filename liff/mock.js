@@ -166,6 +166,7 @@
     setPaid: function (d) {
       var o = state.orders.filter(function (x) { return x.menuId === d.menuId && x.userId === d.userId; })[0];
       if (!o) throw new Error('找不到這個人的訂單');
+      if (d.amount !== undefined && Number(d.amount) !== o.amount) throw new Error('這筆訂單剛剛改過（現在是 $' + o.amount + '），已重新整理，請再確認一次');
       if (d.paid && !o.lines.length) { state.orders.splice(state.orders.indexOf(o), 1); return { removed: true }; }
       o.paid = !!d.paid; o.confirmedAt = d.paid ? Date.now() : 0; o.paidAmount = d.paid ? o.amount : '';
       return {};

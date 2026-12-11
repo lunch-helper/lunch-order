@@ -97,10 +97,14 @@ test('收款圖片：不含圖片的清單有快取；改圖片、刪除後立�
   assert.deepStrictEqual(api('tokAdmin', 'getPayInfo', { lazyPayImages: true }).methods, []);
 });
 
-test('收款圖片：只回傳要的、存在的；一般使用者也可以拿（付款要看）', () => {
+test('收款圖片：只回傳要的、存在的；有點餐的使用者可以拿（付款要看），沒點餐的拿不到', () => {
   const { api } = setup();
   const a = api('tokAdmin', 'savePayMethod', { label: 'A', imageData: PNG }).methods[0].payId;
   api('tokAdmin', 'savePayMethod', { label: 'B', imageData: PNG });
+  const m = api('tokAdmin', 'publishMenu', { store: '店', cutoff: future(60), items: [{ name: '飯', price: 100 }] }).menu;
+  assert.deepStrictEqual(api('tokA', 'getPayImages', { ids: [a] }).images, [], '還沒點餐 → 拿不到收款碼');
+  assert.deepStrictEqual(api('tokA', 'getPayInfo', { lazyPayImages: true }).methods, [], '還沒點餐 → 拿不到收款方式');
+  api('tokA', 'saveOrder', { menuId: m.menuId, lines: [{ itemId: 'i1', qty: 1 }] });
   const r = api('tokA', 'getPayImages', { ids: [a, 'nope'] });
   assert.ok(r.ok, r.error);
   assert.deepStrictEqual(r.images.map(i => i.payId), [a]);

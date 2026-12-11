@@ -133,6 +133,23 @@
       return { myOrder: mine(m) };
     },
     cancelOrder: function (d) { return handlers.saveOrder({ menuId: d.menuId, lines: [] }); },
+    // 我的點餐紀錄：這個分頁裡點的，加上幾筆假的舊紀錄
+    myHistory: function () {
+      var list = state.orders.filter(function (o) { return o.userId === me.userId; }).map(function (o) {
+        var m = byId(o.menuId), b = payBalance_(o);
+        return { menuId: o.menuId, store: m.store, at: m.cutoff, dateText: formatDate_(m.cutoff), items: o.lines.map(function (l) { return lineLabel_(l) + ' ×' + l.qty; }),
+          amount: o.amount, payStatus: payStatusOf_(o), paidAmount: b.paidAmount, due: b.due, refund: b.refund, open: menuIsOpen_(m, Date.now()) };
+      });
+      [[1, '阿嬤的家常麵館', ['炸醬麵（大） ×1', '燙青菜 ×1'], 120, 'confirmed', 0], [3, '好味便當', ['排骨飯 ×1'], 100, 'claimed', 100], [6, '茶湯會', ['珍珠奶茶 微糖（3分） 少冰 ×1'], 55, 'confirmed', 0],
+        [9, '好味便當', ['控肉飯 ×1', '貢丸湯 ×1'], 125, 'unpaid', 125]].forEach(function (x) {
+        var at = now - x[0] * 86400e3;
+        list.push({ menuId: 'old' + x[0], store: x[1], at: at, dateText: formatDate_(at), items: x[2], amount: x[3], payStatus: x[4], paidAmount: x[4] === 'confirmed' ? x[3] : 0, due: x[5], refund: 0, open: false });
+      });
+      list.sort(function (a, b) { return b.at - a.at; });
+      var p = new Date(now + 8 * 3600e3), month = { count: 0, amount: 0, label: (p.getUTCMonth() + 1) + ' 月' };
+      list.forEach(function (o) { var q = new Date(o.at + 8 * 3600e3); if (o.items.length && q.getUTCMonth() === p.getUTCMonth() && q.getUTCFullYear() === p.getUTCFullYear()) { month.count++; month.amount += o.amount; } });
+      return { days: 60, month: month, unpaid: list.reduce(function (s, o) { return s + o.due; }, 0), orders: list };
+    },
     extractMenu: function () {
       return { result: { store: '阿嬤的家常麵館', phone: '02-2567-8901', notes: '湯餃可改乾拌\n週日公休', items: normalizeItems_([
         { name: '炸醬麵', price: 70, category: '麵類', options: [{ name: '大', add: 15 }] },

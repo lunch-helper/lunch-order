@@ -511,7 +511,8 @@
   }
 
   function myIdLink() {
-    return '<p class="muted small myid"><a href="#" data-act="myid">複製我的 LINE userId（設定管理員用）</a></p>' +
+    return '<button class="btn block histbtn" data-act="history">' + icon('clipboard') + '我的點餐紀錄</button>' +
+      '<p class="muted small myid"><a href="#" data-act="myid">複製我的 LINE userId（設定管理員用）</a></p>' +
       '<p class="muted ver" style="text-align:center">版本 ' + APP_BUILD + '</p>';
   }
 
@@ -773,6 +774,35 @@
   }
 
   /* ----- 我的訂單 ----- */
+  /* ----- 我的點餐紀錄 ----- */
+  function historyHtml_(r) {
+    var h = '<div class="sheet"><button class="close" data-act="closeSheet" aria-label="關閉">' + icon('x') + '</button><h3>我的點餐紀錄</h3>';
+    if (!r) return h + '<div class="empty"><span class="spinner"></span><div style="margin-top:8px">讀取中…</div></div></div>';
+    h += '<div class="grid3" style="margin:4px 0 14px">' +
+      '<div class="stat"><b>' + r.month.count + '</b><span>' + esc(r.month.label) + '點了幾次</span></div>' +
+      '<div class="stat"><b>' + money(r.month.amount) + '</b><span>' + esc(r.month.label) + '花了</span></div>' +
+      '<div class="stat ' + (r.unpaid ? 'st-none' : 'st-ok') + '"><b>' + money(r.unpaid) + '</b><span>還沒付清</span></div></div>';
+    if (!r.orders.length) return h + '<div class="empty"><div class="big">' + icon('utensils', 'xl') + '</div>最近 ' + r.days + ' 天沒有點過餐</div></div>';
+    r.orders.forEach(function (o) {
+      var st = o.refund ? 'claimed' : o.payStatus;
+      var chip = o.refund ? '<span class="chip warn">待退款 ' + money(o.refund) + '</span>' :
+        '<span class="chip ' + (st === 'confirmed' ? 'open' : (st === 'claimed' ? 'warn' : 'gray')) + '">' + STATUS_TEXT[st] + (o.due && st !== 'confirmed' ? ' ' + money(o.due) : '') + '</span>';
+      h += '<div class="person2 hist pst-' + (o.refund ? 'claimed' : st) + '"><div class="info">' +
+        '<div class="row between"><span class="nm">' + esc(o.store) + '</span><b>' + money(o.amount) + '</b></div>' +
+        '<div class="muted small">' + esc(o.dateText) + (o.open ? '・開放點餐中' : '') + '</div>' +
+        (o.items.length ? '<div class="small">' + o.items.map(esc).join('、') + '</div>' : '<div class="small muted">已取消</div>') +
+        '<div style="margin-top:6px">' + chip + '</div></div></div>';
+    });
+    return h + '<p class="muted small">只列最近 ' + r.days + ' 天。付款狀態以管理員確認為準。</p></div>';
+  }
+  function openHistory() {
+    showSheet(historyHtml_(null));
+    api('myHistory', {}).then(function (r) {
+      if ($sheet.classList.contains('hidden')) return;
+      showSheet(historyHtml_(r));
+    }).catch(function (e) { closeSheet(); toast('讀取失敗：' + e.message, 4000); });
+  }
+
   function openCart() {
     var m = S.menu, t = cartTotals();
     var h = '<div class="sheet"><button class="close" data-act="closeSheet" aria-label="關閉">' + icon('x') + '</button><h3>我的訂單</h3>' +
@@ -1745,6 +1775,7 @@
     var act = el.dataset.act;
     if (el.tagName === 'A') ev.preventDefault();
     switch (act) {
+      case 'history': openHistory(); break;
       case 'myid': copyText(S.user.userId); toast('已複製：' + S.user.userId, 4000); break;
       case 'tab':
         S.tab = el.dataset.tab;

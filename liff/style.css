@@ -301,3 +301,8 @@ pre.calltext{white-space:pre-wrap;background:var(--muted);border:1px solid var(-
 .storenotes summary .ic:last-child{margin-left:auto;transition:transform .15s}
 .storenotes[open] summary .ic:last-child{transform:rotate(180deg)}
 .storenotes .body{padding:0 12px 12px;font-size:14px;line-height:1.6;color:var(--text);white-space:pre-line}
+
+/* 我的點餐紀錄 */
+.histbtn{margin-top:24px}
+.histbtn + .myid{margin-top:12px}
+.person2.hist .small{margin-top:2px}

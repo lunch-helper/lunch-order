@@ -340,6 +340,7 @@ function handleApi_(req) {
       case 'bootstrap': return apiBootstrap_(user, admin, req);
       case 'saveOrder': return apiSaveOrder_(user, req);
       case 'cancelOrder': return apiCancelOrder_(user, req);
+      case 'myHistory': return apiMyHistory_(user);
       // 收款資訊（銀行帳號、QR code）只給管理員和有點餐的人
       case 'getPayInfo': return canSeePay_(user, admin, req) ? apiGetPayInfo_(req) : { ok: true, methods: [] };
       case 'getPayImages': return canSeePay_(user, admin, req) ? apiGetPayImages_(req) : { ok: true, images: [] };
@@ -444,6 +445,38 @@ function apiSaveOrder_(user, req) {
 
 function apiCancelOrder_(user, req) {
   return apiSaveOrder_(user, { menuId: req.menuId, lines: [] });
+}
+
+/**
+ * 我的點餐紀錄：最近 60 天自己的訂單（只讀 Orders 最後 3000 列）。
+ * 取消的訂單不列，除非已經付過錢、還要退款。
+ */
+var HISTORY_DAYS_ = 60;
+function apiMyHistory_(user) {
+  var now = Date.now(), since = now - HISTORY_DAYS_ * 86400000;
+  var mine = readTailRows_(SHEET_ORDERS, ORDER_HEADERS, 3000).filter(function (r) { return String(r.userId) === user.userId; }).map(rowToOrder_);
+  var menus = {};
+  if (mine.length) allMenus_().forEach(function (m) { menus[m.menuId] = m; });
+  var thisMonth = twParts_(now), month = { count: 0, amount: 0 }, unpaid = 0;
+  var list = [];
+  mine.forEach(function (o) {
+    var m = menus[o.menuId];
+    if (!m || m.createdAt < since) return;
+    var b = payBalance_(o);
+    var has = o.lines && o.lines.length;
+    if (!has && !b.refund) return;
+    var p = twParts_(m.cutoff || m.createdAt);
+    if (has && p.y === thisMonth.y && p.mo === thisMonth.mo) { month.count++; month.amount += o.amount; }
+    unpaid += b.due;
+    list.push({
+      menuId: o.menuId, store: m.store, at: m.cutoff || m.createdAt, dateText: formatDate_(m.cutoff || m.createdAt),
+      items: (o.lines || []).map(function (l) { return lineLabel_(l) + ' ×' + l.qty; }),
+      amount: o.amount, payStatus: payStatusOf_(o), paidAmount: b.paidAmount, due: b.due, refund: b.refund,
+      open: menuIsOpen_(m, now)
+    });
+  });
+  list.sort(function (a, b) { return b.at - a.at; });
+  return { ok: true, days: HISTORY_DAYS_, month: { count: month.count, amount: month.amount, label: thisMonth.mo + ' 月' }, unpaid: unpaid, orders: list };
 }
 
 function apiExtractMenu_(req) {

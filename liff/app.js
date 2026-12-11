@@ -8,7 +8,7 @@
   var $sheet = document.getElementById('sheet');
 
 
-  var APP_BUILD = '20261210-1747';
+  var APP_BUILD = '20261212-design';
   var pickerPending_ = false;
 
   /* ---------------- 除錯紀錄（給 iPhone 拍照問題用） ---------------- */
@@ -51,7 +51,7 @@
   });
   function debugPanelHtml_() {
     if (!DEBUG_ON) return '';
-    return '<details class="dbg" open><summary>🐞 除錯紀錄（拍照沒反應時請截這塊）</summary>' +
+    return '<details class="dbg" open><summary>' + icon('bug') + '除錯紀錄（拍照沒反應時請截這塊）</summary>' +
       '<div class="row" style="margin:6px 0"><button class="btn sm" data-act="dbgCopy">複製紀錄</button>' +
       '<button class="btn sm" data-act="dbgClear">清除</button></div>' +
       '<pre class="dbglog" id="dbgLog">' + esc(DBG.join('\n')) + '</pre></details>';
@@ -95,6 +95,45 @@
     });
   }
   function money(n) { return '$' + (Number(n) || 0).toLocaleString('en-US'); }
+  /* 線條圖示（Lucide 風格，直接內嵌，不載外部資源）。icon('clock') / icon('plus', 'lg') */
+  var ICONS = {
+    clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
+    phone: '<path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.8 19.8 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.8 19.8 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z"/>',
+    plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+    minus: '<path d="M5 12h14"/>',
+    x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+    check: '<path d="M20 6 9 17l-5-5"/>',
+    checkCircle: '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
+    alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+    trash: '<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
+    camera: '<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/>',
+    sparkles: '<path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/><path d="M19 3v4"/><path d="M21 5h-4"/>',
+    send: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
+    share: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4"/><path d="m15.4 6.5-6.8 4"/>',
+    refresh: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>',
+    copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+    clipboard: '<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>',
+    store: '<path d="M3 9 4.5 4h15L21 9"/><path d="M4 9v11h16V9"/><path d="M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0"/><path d="M10 20v-5h4v5"/>',
+    star: '<path d="m12 2 3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01z"/>',
+    users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+    wallet: '<path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/>',
+    card: '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/>',
+    bank: '<path d="M3 22h18"/><path d="M6 18v-7"/><path d="M10 18v-7"/><path d="M14 18v-7"/><path d="M18 18v-7"/><path d="M12 2 21 7H3z"/>',
+    lock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+    undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
+    note: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M16 13H8"/><path d="M16 17H8"/>',
+    cup: '<path d="m6 8 1.75 12.28a2 2 0 0 0 2 1.72h4.54a2 2 0 0 0 2-1.72L18 8"/><path d="M5 8h14"/><path d="m12 8 1-6h2"/>',
+    utensils: '<path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"/><path d="M7 2v20"/><path d="M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"/>',
+    save: '<path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8"/><path d="M7 3v5h8"/>',
+    chevronDown: '<path d="m6 9 6 6 6-6"/>',
+    chevronRight: '<path d="m9 18 6-6-6-6"/>',
+    arrowLeft: '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
+    bug: '<path d="m8 2 1.88 1.88"/><path d="M14.12 3.88 16 2"/><path d="M9 7.13v-1a3 3 0 1 1 6 0v1"/><path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6"/><path d="M12 20v-9"/>',
+    link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>'
+  };
+  function icon(name, size) {
+    return '<svg class="ic' + (size ? ' ' + size : '') + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (ICONS[name] || '') + '</svg>';
+  }
   var toastTimer;
   function toast(msg, ms) {
     var t = document.getElementById('toast');
@@ -151,7 +190,7 @@
 
   /* ---------------- 啟動 ---------------- */
   function fatal(msg) {
-    $app.innerHTML = '<div class="card"><h2>😵 無法開啟</h2><p>' + esc(msg) + '</p>' +
+    $app.innerHTML = '<div class="card"><h2>' + icon('alert') + '無法開啟</h2><p>' + esc(msg) + '</p>' +
       '<button class="btn primary" onclick="location.reload()">重新整理</button></div>';
   }
 
@@ -307,7 +346,7 @@
     return api('getMenu').then(function (r) { syncMenuEntry_(); applyMenuList_(r, ''); if (S.tab === 'order') render(); }).catch(function () {});
   }
   function staleHtml_() {
-    if (S.staleError) return '<div class="banner err small">⚠️ 更新失敗，畫面是上次的資料：' + esc(S.staleError) + '</div>';
+    if (S.staleError) return '<div class="banner err small">' + icon('alert') + '<span>更新失敗，畫面是上次的資料：' + esc(S.staleError) + '</span></div>';
     return S.stale ? '<div class="stale"><span class="spinner inline"></span> 更新中…（先顯示上次的資料）</div>' : '';
   }
   function sameDay_(ms) { return formatTime_(ms).split(' ')[0] === formatTime_(Date.now()).split(' ')[0]; }
@@ -318,8 +357,8 @@
       var o = on ? S.myOrder : x.myOrder;
       return '<button class="mtab' + (on ? ' on' : '') + (m.open ? '' : ' closed') + '" data-act="switchMenu" data-id="' + esc(m.menuId) + '" role="tab">' +
         '<span class="mname">' + esc(m.store) + '</span>' +
-        '<span class="msub">' + (m.open ? '⏰ ' + esc(sameDay_(m.cutoff) ? m.cutoffText.replace(/^\d+\/\d+ /, '') : m.cutoffText) + ' 截止' : '已截止') + '</span>' +
-        (orderHasLines_(o) ? '<span class="mmine">✓ 已點 ' + money(o.amount) + '</span>' : (o ? '<span class="mmine">待退款</span>' : '')) + '</button>';
+        '<span class="msub">' + (m.open ? icon('clock') + ' ' + esc(sameDay_(m.cutoff) ? m.cutoffText.replace(/^\d+\/\d+ /, '') : m.cutoffText) + ' 截止' : '已截止') + '</span>' +
+        (orderHasLines_(o) ? '<span class="mmine">' + icon('check') + '已點 ' + money(o.amount) + '</span>' : (o ? '<span class="mmine">待退款</span>' : '')) + '</button>';
     }).join('') + '</div>';
   }
 
@@ -409,27 +448,28 @@
   function renderOrder() {
     var m = S.menu;
     if (!m) {
-      $app.innerHTML = staleHtml_() + '<div class="empty"><div class="big">🍽️</div><p>今天還沒有發布菜單</p>' +
+      $app.innerHTML = staleHtml_() + '<div class="empty"><div class="big">' + icon('utensils', 'xl') + '</div><p><b>今天還沒有發布菜單</b></p>' +
         (S.isAdmin ? '<button class="btn primary" data-act="tab" data-tab="admin">去發布菜單</button>' : '<p class="muted">等管理員發布後再回來看看</p>') + '</div>' + myIdLink();
       return;
     }
     syncMenuEntry_();
+    var soon = m.open && m.cutoff - Date.now() < 30 * 60000;
     var h = staleHtml_() + switcherHtml_() + '<div class="card"><div class="row between">' + statusChip(m) +
-      (m.phone ? '<a class="muted small" href="tel:' + esc(m.phone.replace(/[^\d+]/g, '')) + '">📞 ' + esc(m.phone) + '</a>' : '') + '</div>' +
+      (m.phone ? '<a class="phonebtn" href="tel:' + esc(m.phone.replace(/[^\d+]/g, '')) + '">' + icon('phone') + esc(m.phone) + '</a>' : '') + '</div>' +
       '<div class="store">' + esc(m.store) + '</div>' +
-      '<div class="muted">⏰ ' + esc(m.cutoffText) + ' 截止 ' + remainText(m) + '</div>' +
-      (m.note ? '<div class="muted" style="margin-top:4px">📝 ' + esc(m.note) + '</div>' : '') + '</div>';
+      '<div class="meta' + (soon ? ' soon' : '') + '">' + icon('clock') + '<span>' + esc(m.cutoffText) + ' 截止 ' + remainText(m) + '</span></div>' +
+      (m.note ? '<div class="meta">' + icon('note') + '<span>' + esc(m.note) + '</span></div>' : '') + '</div>';
 
     if (S.myOrder && !S.dirty && !orderHasLines_(S.myOrder)) {
-      h += '<div class="banner warn">你已取消這份訂單' + (m.open ? '，截止前還可以重新點。' : '。') + '</div>';
+      h += '<div class="banner warn">' + icon('alert') + '<span>你已取消這份訂單' + (m.open ? '，截止前還可以重新點。' : '。') + '</span></div>';
       h += payCardHtml();
     } else if (S.myOrder && !S.dirty) {
-      h += '<div class="banner ok">✅ 你的訂單已送出（' + money(S.myOrder.amount) + '）' + (m.open ? '，截止前都可以修改或取消。' : '。') + '</div>';
+      h += '<div class="banner ok">' + icon('checkCircle') + '<span>你的訂單已送出（' + money(S.myOrder.amount) + '）' + (m.open ? '，截止前都可以修改或取消。' : '。') + '</span></div>';
       h += payCardHtml();
     } else if (S.dirty && m.open) {
-      h += '<div class="banner warn">⚠️ 你的訂單有變更還沒送出，記得按下方「送出訂單」。</div>';
+      h += '<div class="banner warn">' + icon('alert') + '<span>你的訂單有變更還沒送出，記得按下方「送出訂單」。</span></div>';
     }
-    if (!m.open) h += '<div class="banner err">已經截止，不能再點餐或修改。有問題請直接找管理員。</div>';
+    if (!m.open) h += '<div class="banner err">' + icon('lock') + '<span>已經截止，不能再點餐或修改。有問題請直接找管理員。</span></div>';
 
     var counts = {};
     S.cart.forEach(function (l) { counts[l.itemId] = (counts[l.itemId] || 0) + l.qty; });
@@ -439,18 +479,20 @@
       var cat = it.category || '';
       if (cat !== lastCat) { if (cat) h += '<div class="cat">' + esc(cat) + '</div>'; lastCat = cat; }
       var sdi = it.setDrink ? '附' + it.setDrink.name + '，可換飲料或大杯' : '';
-      h += '<div class="item"><div class="info"><div class="name">' + esc(it.name) + '</div>' +
-        (it.options && it.options.length ? '<div class="opts">' + esc(optionsToText_(it.options)) + '</div>' : '') +
+      h += '<div class="item' + (counts[it.id] ? ' picked' : '') + '"><div class="info"><div class="name">' + esc(it.name) + '</div>' +
         (it.desc ? '<div class="opts">' + esc(it.desc) + '</div>' : '') +
-        (sdi && (!it.desc || it.desc.indexOf(it.setDrink.name) < 0) ? '<div class="opts">🥤 ' + esc(sdi) + '</div>' : '') + '</div>' +
+        (sdi && (!it.desc || it.desc.indexOf(it.setDrink.name) < 0) ? '<div class="opts">' + icon('cup') + ' ' + esc(sdi) + '</div>' : '') +
+        (it.options && it.options.length ? '<div class="optchips">' + it.options.map(function (o) {
+          return '<span>' + esc(o.name) + (o.add ? ' <b>' + (o.add > 0 ? '+' : '') + o.add + '</b>' : '') + '</span>';
+        }).join('') + '</div>' : '') + '</div>' +
         '<div class="price">' + (it.price === null ? '時價' : money(it.price)) + '</div>' +
-        '<button class="addbtn" data-act="pick" data-id="' + esc(it.id) + '"' + (m.open ? '' : ' disabled') + ' aria-label="加入">＋' +
+        '<button class="addbtn' + (counts[it.id] ? ' has' : '') + '" data-act="pick" data-id="' + esc(it.id) + '"' + (m.open ? '' : ' disabled') + ' aria-label="加入 ' + esc(it.name) + '">' + icon('plus') +
         (counts[it.id] ? '<span class="badge">' + counts[it.id] + '</span>' : '') + '</button></div>';
     });
     var addons = menuAddons_(m.items);
     if (addons.length) {
-      h += '<div class="cat">加料</div><p class="muted small" style="margin:0 0 8px">' + esc(addons.map(function (a) { return a.name + ' +' + a.price; }).join('、')) +
-        '<br>點' + (m.items.some(function (x) { return !isAddonItem_(x) && isDrinkItem_(x); }) ? '飲料' : '品項') + '時可以勾選加料。</p>';
+      h += '<div class="cat">加料</div><div class="addonnote">' + esc(addons.map(function (a) { return a.name + ' +' + a.price; }).join('、')) +
+        '<br>點' + (m.items.some(function (x) { return !isAddonItem_(x) && isDrinkItem_(x); }) ? '飲料' : '品項') + '時可以勾選加料。</div>';
     }
     $app.innerHTML = h + myIdLink();
 
@@ -460,7 +502,7 @@
       bar.id = 'bottombar'; bar.className = 'bottombar';
       bar.innerHTML = '<div class="inner"><div class="sum"><div class="muted small">我的訂單 ' + t.qty + ' 份</div><b>' + money(t.amount) + '</b></div>' +
         '<button class="btn" data-act="cart">查看</button>' +
-        (m.open ? '<button class="btn primary" data-act="submit"' + (S.dirty && !S.saving ? '' : ' disabled') + '>' + (S.saving ? '送出中…' : (orderHasLines_(S.myOrder) ? '更新訂單' : '送出訂單')) + '</button>' : '') +
+        (m.open ? '<button class="btn primary" data-act="submit"' + (S.dirty && !S.saving ? '' : ' disabled') + '>' + (S.saving ? '<span class="spinner inline"></span> 送出中…' : icon('send') + (orderHasLines_(S.myOrder) ? '更新訂單' : '送出訂單')) + '</button>' : '') +
         '</div>';
       document.body.appendChild(bar);
     }
@@ -468,7 +510,7 @@
   }
 
   function myIdLink() {
-    return '<p class="muted small" style="text-align:center;margin-top:24px"><a href="#" data-act="myid" style="color:inherit">複製我的 LINE userId（設定管理員用）</a></p>' +
+    return '<p class="muted small myid"><a href="#" data-act="myid">複製我的 LINE userId（設定管理員用）</a></p>' +
       '<p class="muted ver" style="text-align:center">版本 ' + APP_BUILD + '</p>';
   }
 
@@ -486,43 +528,44 @@
   }
   function renderPick() {
     var it = pick.it;
-    var h = '<div class="sheet"><button class="close" data-act="closeSheet">✕</button><h3>' + esc(it.name) + '</h3>' +
-      '<div class="muted">' + (it.price === null ? '時價（金額以店家為準）' : money(it.price)) + '</div>';
+    var h = '<div class="sheet"><button class="close" data-act="closeSheet" aria-label="關閉">' + icon('x') + '</button><h3>' + esc(it.name) + '</h3>' +
+      '<div class="sheetprice">' + (it.price === null ? '時價（金額以店家為準）' : money(it.price)) + '</div>' +
+      (it.desc ? '<div class="sheetdesc">' + esc(it.desc) + '</div>' : '');
     if (it.options && it.options.length) {
-      h += '<div class="label">規格</div><div>';
+      h += '<div class="label">規格</div><div class="opts-group">';
       // 只有「加價規格」（例如只寫 大+10）才多一個「標準」；欄位式規格（麵/粄條/手工麵疙瘩）每個都列在 options 裡，不再多一個標準
       if (hasStandardOption_(it)) h += '<button class="opt' + (pick.option === '' ? ' on' : '') + '" data-act="opt" data-v="">標準</button>';
       it.options.forEach(function (o) {
         h += '<button class="opt' + (pick.option === o.name ? ' on' : '') + '" data-act="opt" data-v="' + esc(o.name) + '">' +
-          esc(o.name) + (o.add ? ' ' + (o.add > 0 ? '+' : '') + o.add : '') + '</button>';
+          esc(o.name) + (o.add ? ' <span class="add">' + (o.add > 0 ? '+' : '') + o.add + '</span>' : '') + '</button>';
       });
       h += '</div>';
     }
-    h += '<div class="label">份數</div><div class="qtybox"><button data-act="pq" data-d="-1">−</button><span>' + pick.qty + '</span><button data-act="pq" data-d="1">＋</button></div>';
     // 飲料：甜度、冰塊兩個單選；餐點：沒有快速備註按鈕，只有自己輸入的備註
     if (pick.drink) {
-      h += '<div class="label">甜度 <span class="req">（必選）</span></div><div>' + DRINK_SWEET_.map(function (v) {
+      h += '<div class="label">甜度 <span class="req">必選</span></div><div class="opts-group">' + DRINK_SWEET_.map(function (v) {
         return '<button class="opt' + (pick.sweet === v ? ' on' : '') + '" data-act="sweet" data-v="' + esc(v) + '">' + esc(v) + '</button>';
       }).join('') + '</div>';
       var iceList = drinkIceChoices_(it);
-      h += '<div class="label">' + (iceList.length > DRINK_ICE_.length || iceList.indexOf('去冰') < 0 ? '冰塊／溫度' : '冰塊') + ' <span class="req">（必選）</span></div><div>' + iceList.map(function (v) {
+      h += '<div class="label">' + (iceList.length > DRINK_ICE_.length || iceList.indexOf('去冰') < 0 ? '冰塊／溫度' : '冰塊') + ' <span class="req">必選</span></div><div class="opts-group">' + iceList.map(function (v) {
         return '<button class="opt' + (pick.ice === v ? ' on' : '') + '" data-act="ice" data-v="' + esc(v) + '">' + esc(v) + '</button>';
       }).join('') + '</div>';
     }
     if (pick.sd) h += setDrinkPickHtml_();
     if (pick.canAddon) {
-      h += '<div class="label">加料 <span class="muted small">（可複選）</span></div><div>' + menuAddons_(S.menu.items).map(function (a) {
+      h += '<div class="label">加料 <span class="muted small">可複選</span></div><div class="opts-group">' + menuAddons_(S.menu.items).map(function (a) {
         return '<button class="opt addon' + (pick.addons.indexOf(a.id) >= 0 ? ' on' : '') + '" data-act="addon" data-v="' + esc(a.id) + '">' +
-          esc(a.name) + ' +' + a.price + '</button>';
+          esc(a.name) + ' <span class="add">+' + a.price + '</span></button>';
       }).join('') + '</div>';
     }
-    h += '<div class="label">備註（選填）</div><input class="txt" id="pickNote" maxlength="60" placeholder="' + (pick.drink ? '例如：少冰一點、去珍珠' : '例如：少飯、不要香菜') + '" value="' + esc(pick.note) + '">';
+    h += '<div class="label">份數</div><div class="qtybox"><button data-act="pq" data-d="-1" aria-label="減少">' + icon('minus') + '</button><span>' + pick.qty + '</span><button data-act="pq" data-d="1" aria-label="增加">' + icon('plus') + '</button></div>';
+    h += '<div class="label">備註 <span class="muted small">選填</span></div><input class="txt" id="pickNote" maxlength="60" placeholder="' + (pick.drink ? '例如：少冰一點、去珍珠' : '例如：少飯、不要香菜') + '" value="' + esc(pick.note) + '">';
     if (pick.drink && pick.warn && !(pick.sweet && pick.ice)) {
-      h += '<div class="banner warn" style="margin-top:10px">請先選' + (!pick.sweet ? '「甜度」' : '') + (!pick.sweet && !pick.ice ? '和' : '') + (!pick.ice ? '「冰塊」' : '') + '</div>';
+      h += '<div class="banner warn" style="margin-top:12px">' + icon('alert') + '<span>請先選' + (!pick.sweet ? '「甜度」' : '') + (!pick.sweet && !pick.ice ? '和' : '') + (!pick.ice ? '「冰塊」' : '') + '</span></div>';
     }
-    if (pick.sd && pick.warn && !pick.sd.temp) h += '<div class="banner warn" style="margin-top:10px">請先選套餐飲料的「冰／溫／熱」</div>';
-    h += '<button class="btn primary block" style="margin-top:14px" data-act="addLine">加入 ' + money(unitPrice(it, pick.option, pick.addons, pick.sd) * pick.qty) + '</button>';
-    h += '<p class="muted small">同一道菜想要不同備註（例如一份少飯、一份正常），請分開加入。</p></div>';
+    if (pick.sd && pick.warn && !pick.sd.temp) h += '<div class="banner warn" style="margin-top:12px">' + icon('alert') + '<span>請先選套餐飲料的「冰／溫／熱」</span></div>';
+    h += '<div class="sheetfoot"><button class="btn primary block lg" data-act="addLine">' + icon('plus') + '加入 ' + money(unitPrice(it, pick.option, pick.addons, pick.sd) * pick.qty) + '</button>';
+    h += '<p class="muted small">同一道菜想要不同備註（例如一份少飯、一份正常），請分開加入。</p></div></div>';
     showSheet(h);
   }
   /** 套餐飲料：選哪杯（可升級）、杯型（中／大）、冰溫熱 */
@@ -530,7 +573,7 @@
     var it = pick.it, items = S.menu.items, sd = pick.sd;
     var def = setDrinkItem_(it, items), base = setDrinkBase_(it, items);
     var cur = sd.id ? itemById(sd.id) : def;
-    var h = '<div class="label">套餐飲料 <span class="muted small">（附' + esc(it.setDrink.name) + '，換別的飲料或大杯要補差價）</span></div>';
+    var h = '<div class="label">' + icon('cup') + '套餐飲料 <span class="muted small">附' + esc(it.setDrink.name) + '，換別的飲料或大杯要補差價</span></div>';
     if (def) {
       h += '<select class="txt" id="sdSelect">' + menuDrinks_(items).map(function (d) {
         var add = Math.max(0, (d.price || 0) + (d.options && d.options.length && !hasStandardOption_(d) ? (d.options[0].add || 0) : 0) - base);
@@ -538,19 +581,44 @@
           (d.id === def.id ? '（套餐附的）' : (add ? ' +' + add : ' +0')) + '</option>';
       }).join('') + '</select>';
       if (cur && cur.options && cur.options.length) {
-        h += '<div style="margin-top:6px">' + (hasStandardOption_(cur) ? [{ name: '', add: 0 }] : []).concat(cur.options).map(function (o) {
+        h += '<div class="opts-group" style="margin-top:8px">' + (hasStandardOption_(cur) ? [{ name: '', add: 0 }] : []).concat(cur.options).map(function (o) {
           var add = Math.max(0, (cur.price || 0) + (o.add || 0) - base);
-          return '<button class="opt' + (sd.size === o.name ? ' on' : '') + '" data-act="sdSize" data-v="' + esc(o.name) + '">' + esc(o.name || '標準') + (add ? ' +' + add : '') + '</button>';
+          return '<button class="opt' + (sd.size === o.name ? ' on' : '') + '" data-act="sdSize" data-v="' + esc(o.name) + '">' + esc(o.name || '標準') + (add ? ' <span class="add">+' + add + '</span>' : '') + '</button>';
         }).join('') + '</div>';
       }
     }
     var temps = cur ? drinkTemps_(cur) : DRINK_TEMPS_;
-    h += '<div class="label">套餐飲料 冰／溫／熱 <span class="req">（必選）</span></div><div>' + temps.map(function (t) {
+    h += '<div class="label">套餐飲料 冰／溫／熱 <span class="req">必選</span></div><div class="opts-group">' + temps.map(function (t) {
       return '<button class="opt' + (sd.temp === t ? ' on' : '') + '" data-act="sdTemp" data-v="' + t + '">' + t + '</button>';
     }).join('') + '</div>';
     return h;
   }
-  function showSheet(h) { $sheet.innerHTML = h; $sheet.classList.remove('hidden'); }
+  /**
+   * 顯示底部視窗。視窗已經開著時（例如選規格、按 ＋／−）只換掉裡面的內容：
+   * 保留原本的 .sheet 元素和捲動位置、不重播滑入動畫，畫面才不會閃一下、往下跳。
+   */
+  function showSheet(h) {
+    var cur = !$sheet.classList.contains('hidden') && $sheet.querySelector(':scope > .sheet');
+    var tmp = document.createElement('div');
+    tmp.innerHTML = h;
+    var next = tmp.firstElementChild;
+    if (cur && next && next.classList.contains('sheet') && tmp.children.length === 1) {
+      var top = cur.scrollTop;
+      var active = document.activeElement && document.activeElement.id && cur.contains(document.activeElement) ? document.activeElement.id : '';
+      cur.className = next.className;
+      cur.innerHTML = next.innerHTML;
+      cur.scrollTop = top;
+      if (active && document.getElementById(active)) document.getElementById(active).focus({ preventScroll: true });
+      return;
+    }
+    $sheet.innerHTML = h;
+    var s = $sheet.querySelector(':scope > .sheet');
+    if (s) {
+      s.classList.add('enter');
+      s.addEventListener('animationend', function () { s.classList.remove('enter'); }, { once: true });
+    }
+    $sheet.classList.remove('hidden');
+  }
   function closeSheet() { $sheet.classList.add('hidden'); $sheet.innerHTML = ''; pick = null; }
 
   function lineKey_(l) {
@@ -648,7 +716,7 @@
     return methods.map(function (m) {
       return '<div class="paym"><div class="row between"><b>' + esc(m.label) + '</b>' +
         (m.note ? '<button class="btn sm" data-act="copyNote" data-id="' + esc(m.payId) + '">複製備註</button>' : '') + '</div>' +
-        (m.linePay ? '<button class="btn linepay block" data-act="openLinePay">💚 用 LINE Pay 轉帳</button>' +
+        (m.linePay ? '<button class="btn linepay block" data-act="openLinePay">' + icon('send') + '用 LINE Pay 轉帳</button>' +
           '<p class="muted small" style="margin:4px 0 0">' + (m.linePayName ? '打開後搜尋「<b>' + esc(m.linePayName) + '</b>」，' : '打開後選管理員，') + '輸入金額就能轉帳。</p>' : '') +
         (m.image ? '<img class="payqr" data-act="zoom" data-id="' + esc(m.payId) + '" src="' + esc(m.image) + '" alt="' + esc(m.label) + ' 收款碼">' :
           (m.hasImage ? '<div class="muted small"><span class="spinner inline"></span> 載入收款碼…</div>' : '')) +
@@ -663,11 +731,11 @@
     var st = o.payStatus || (o.paid ? 'confirmed' : (o.claimedAt ? 'claimed' : 'unpaid'));
     // 舊版後端沒有 paidAmount：已確認 = 付清，其他 = 整筆未付（payBalance_ 會自動這樣算）
     var b = payBalance_(o);
-    var h = '<div class="paycard" data-paycard="1"><div class="row between"><b style="font-size:16px">💰 付款</b>' +
+    var h = '<div class="paycard" data-paycard="1"><div class="row between"><span class="payhead">' + icon('wallet') + '付款</span>' +
       '<span class="chip ' + (b.refund ? 'warn' : (st === 'confirmed' ? 'open' : (st === 'claimed' ? 'warn' : 'gray'))) + '">' + (b.refund ? '待退款' : STATUS_TEXT[st]) + '</span></div>';
     if (b.refund) {
       h += '<div class="owe">多付了 <b>' + money(b.refund) + '</b></div>' +
-        '<div class="banner warn">你已付 ' + money(b.paidAmount) + '，訂單現在是 ' + money(o.amount) + '。多付的 ' + money(b.refund) + ' 請找管理員退款。</div>';
+        '<div class="banner warn">' + icon('undo') + '<span>你已付 ' + money(b.paidAmount) + '，訂單現在是 ' + money(o.amount) + '。多付的 ' + money(b.refund) + ' 請找管理員退款。</span></div>';
       return h + '</div>';
     }
     if (st !== 'confirmed' && b.paidAmount > 0) {
@@ -677,16 +745,16 @@
       h += '<div class="owe">你要付 <b>' + money(o.amount) + '</b></div>';
     }
     if (st === 'confirmed') {
-      h += '<div class="banner ok">✅ 管理員已確認收到款項，謝謝！</div>';
+      h += '<div class="banner ok">' + icon('checkCircle') + '<span>管理員已確認收到款項，謝謝！</span></div>';
     } else {
       if (S.payMethods === null) h += '<div class="muted small"><span class="spinner inline"></span> 載入收款方式…</div>';
-      else if (!S.payMethods.length) h += '<div class="banner warn">管理員還沒有設定收款方式，請直接付給他。</div>';
+      else if (!S.payMethods.length) h += '<div class="banner warn">' + icon('alert') + '<span>管理員還沒有設定收款方式，請直接付給他。</span></div>';
       else h += payMethodsHtml(S.payMethods);
       if (st === 'claimed') {
-        h += '<div class="banner warn">🕓 你在 ' + esc(formatTime_(o.claimedAt)) + ' 說已經付了，等管理員確認。</div>' +
-          '<button class="btn block" data-act="claimPaid" data-v="0"' + (S.payBusy ? ' disabled' : '') + '>↩ 我還沒付（取消「我付了」）</button>';
+        h += '<div class="banner warn">' + icon('clock') + '<span>你在 ' + esc(formatTime_(o.claimedAt)) + ' 說已經付了，等管理員確認。</span></div>' +
+          '<button class="btn block" data-act="claimPaid" data-v="0"' + (S.payBusy ? ' disabled' : '') + '>' + icon('undo') + '我還沒付（取消「我付了」）</button>';
       } else {
-        h += '<button class="btn primary block" style="margin-top:10px" data-act="claimPaid" data-v="1"' + (S.payBusy ? ' disabled' : '') + '>✅ 我付了</button>' +
+        h += '<button class="btn primary block lg" style="margin-top:10px" data-act="claimPaid" data-v="1"' + (S.payBusy ? ' disabled' : '') + '>' + icon('check') + '我付了</button>' +
           '<p class="muted small">付款後再按，管理員確認收到款項後會標記為「已確認」。</p>';
       }
     }
@@ -706,9 +774,9 @@
   /* ----- 我的訂單 ----- */
   function openCart() {
     var m = S.menu, t = cartTotals();
-    var h = '<div class="sheet"><button class="close" data-act="closeSheet">✕</button><h3>我的訂單</h3>' +
-      '<div class="muted">' + esc(m.store) + '・' + esc(m.cutoffText) + ' 截止</div>';
-    if (!S.cart.length) h += '<div class="empty">還沒有選任何品項</div>';
+    var h = '<div class="sheet"><button class="close" data-act="closeSheet" aria-label="關閉">' + icon('x') + '</button><h3>我的訂單</h3>' +
+      '<div class="meta">' + icon('store') + '<span>' + esc(m.store) + '・' + esc(m.cutoffText) + ' 截止</span></div>';
+    if (!S.cart.length) h += '<div class="empty"><div class="big">' + icon('utensils', 'xl') + '</div>還沒有選任何品項</div>';
     S.cart.forEach(function (l, i) {
       var it = itemById(l.itemId);
       if (!it) return;
@@ -718,14 +786,14 @@
       h += '<div class="line"><div class="info"><div><b>' + esc(it.name) + '</b>' + (eo ? '（' + esc(eo) + '）' : '') + (dk ? ' <span class="drinktag">' + esc(dk) + '</span>' : '') + '</div>' +
         (l.note ? '<div class="note">備註：' + esc(l.note) + '</div>' : '') +
         '<div class="muted small">' + money(unitPrice(it, l.option, l.addons, l.setDrink)) + ' × ' + l.qty + ' = ' + money(unitPrice(it, l.option, l.addons, l.setDrink) * l.qty) + '</div></div>' +
-        (m.open ? '<div class="qtybox sm"><button data-act="lq" data-i="' + i + '" data-d="-1">−</button><span>' + l.qty + '</span><button data-act="lq" data-i="' + i + '" data-d="1">＋</button></div>' : '<b>×' + l.qty + '</b>') +
+        (m.open ? '<div class="qtybox sm"><button data-act="lq" data-i="' + i + '" data-d="-1" aria-label="減少">' + icon('minus') + '</button><span>' + l.qty + '</span><button data-act="lq" data-i="' + i + '" data-d="1" aria-label="增加">' + icon('plus') + '</button></div>' : '<b>×' + l.qty + '</b>') +
         '</div>';
     });
-    h += '<div class="row between" style="margin:12px 0"><b>合計 ' + t.qty + ' 份</b><b style="font-size:20px">' + money(t.amount) + '</b></div>';
+    h += '<div class="carttotal"><b>合計 ' + t.qty + ' 份</b><b>' + money(t.amount) + '</b></div>';
     if (m.open) {
-      h += '<button class="btn primary block" data-act="submit"' + (S.dirty ? '' : ' disabled') + '>' + (orderHasLines_(S.myOrder) ? '更新訂單' : '送出訂單') + '</button>';
-      if (orderHasLines_(S.myOrder)) h += '<button class="btn danger block" style="margin-top:8px" data-act="cancelOrder">取消我的整筆訂單</button>';
-      if (S.dirty && S.myOrder) h += '<button class="btn block" style="margin-top:8px" data-act="revert">放棄變更，回到已送出的內容</button>';
+      h += '<button class="btn primary block lg" data-act="submit"' + (S.dirty ? '' : ' disabled') + '>' + icon('send') + (orderHasLines_(S.myOrder) ? '更新訂單' : '送出訂單') + '</button>';
+      if (S.dirty && S.myOrder) h += '<button class="btn block" style="margin-top:8px" data-act="revert">' + icon('undo') + '放棄變更，回到已送出的內容</button>';
+      if (orderHasLines_(S.myOrder)) h += '<button class="btn ghost danger block" style="margin-top:4px" data-act="cancelOrder">' + icon('trash') + '取消我的整筆訂單</button>';
     }
     h += payCardHtml();
     h += '</div>';
@@ -832,26 +900,26 @@
 
   function itemsEditorHtml_(items, scope) {
     var sc = scope ? ' data-scope="' + scope + '"' : '';
-    var h = '<div class="card"><h2>' + (scope === 'store' ? '品項' : '② 核對品項') + '（' + items.length + '）</h2>';
+    var h = '<div class="card"><h2>' + (scope === 'store' ? icon('clipboard') + '品項' : '<span class="step">2</span>核對品項') + '（' + items.length + '）</h2>';
     if (!items.length) h += '<p class="muted">還沒有品項。可以用 AI 辨識，或按下面按鈕手動新增。</p>';
     items.forEach(function (it, i) {
       h += '<div class="edit-item"><div class="r1">' +
         '<input class="txt" data-edit="name" data-i="' + i + '"' + sc + ' placeholder="品名" value="' + esc(it.name) + '">' +
         '<input class="txt" data-edit="price" data-i="' + i + '"' + sc + ' inputmode="numeric" placeholder="價格" value="' + (it.price == null ? '' : esc(it.price)) + '">' +
-        '<button class="iconbtn" data-act="delItem" data-i="' + i + '"' + sc + ' aria-label="刪除">🗑</button></div>' +
+        '<button class="iconbtn" data-act="delItem" data-i="' + i + '"' + sc + ' aria-label="刪除這個品項" class="iconbtn danger">' + icon('trash') + '</button></div>' +
         '<div class="r2"><input class="txt" data-edit="category" data-i="' + i + '"' + sc + ' placeholder="分類" value="' + esc(it.category || '') + '">' +
         '<input class="txt" data-edit="optionsText" data-i="' + i + '"' + sc + ' placeholder="規格，例如：麵, 粄條, 手工麵疙瘩+10" value="' + esc(it.optionsText || '') + '"></div>' +
         '<input class="txt r3" data-edit="desc" data-i="' + i + '"' + sc + ' maxlength="100" placeholder="說明（選填），例如：全麥吐司＋薯餅，附中杯紅茶" value="' + esc(it.desc || '') + '">' +
         '<input class="txt r3" data-edit="setDrinkText" data-i="' + i + '"' + sc + ' maxlength="40" placeholder="套餐附飲料（選填），例如：錫蘭紅茶 25" value="' + esc(it.setDrinkText || '') + '">' +
-        '<div class="chkrow"><label class="drinkchk"><input type="checkbox" data-drink="1" data-i="' + i + '"' + sc + (draftIsDrink_(it) ? ' checked' : '') + '> 🥤 飲料（點餐時可選甜度、冰塊）</label>' +
-        '<label class="drinkchk"><input type="checkbox" data-addon="1" data-i="' + i + '"' + sc + (draftIsAddon_(it) ? ' checked' : '') + '> 🧋 加料（不單點，點餐時勾選加在品項上）</label>' +
+        '<div class="chkrow"><label class="drinkchk"><input type="checkbox" data-drink="1" data-i="' + i + '"' + sc + (draftIsDrink_(it) ? ' checked' : '') + '> ' + icon('cup') + '飲料（點餐時可選甜度、冰塊）</label>' +
+        '<label class="drinkchk"><input type="checkbox" data-addon="1" data-i="' + i + '"' + sc + (draftIsAddon_(it) ? ' checked' : '') + '> ' + icon('plus') + '加料（不單點，點餐時勾選加在品項上）</label>' +
         (draftIsDrink_(it) && !draftIsAddon_(it) ? '<span class="drinkchk temps">可選：' + DRINK_TEMPS_.map(function (t) {
           return '<label><input type="checkbox" data-temp="' + t + '" data-i="' + i + '"' + sc + (drinkTemps_(it).indexOf(t) >= 0 ? ' checked' : '') + '> ' + t + '</label>';
         }).join(' ') + '</span>' : '') + '</div></div>';
     });
     if (items.length) h += '<p class="muted small">「套餐附飲料」填飲料名稱和價格（例如：錫蘭紅茶 25），點套餐的人可以選冰溫熱，也能換別的飲料或大杯，差價自動加上（換的那杯價格 − 這裡填的價格）。</p>';
-    h += '<button class="btn block" data-act="addItem"' + sc + '>＋ 新增品項</button>' +
-      (items.length ? '<button class="btn danger sm" style="margin-top:8px" data-act="clearItems"' + sc + '>清空全部品項</button>' : '') + '</div>';
+    h += '<button class="btn block" data-act="addItem"' + sc + '>' + icon('plus') + '新增品項</button>' +
+      (items.length ? '<button class="btn ghost danger sm" style="margin-top:8px" data-act="clearItems"' + sc + '>' + icon('trash') + '清空全部品項</button>' : '') + '</div>';
     return h;
   }
   /** 編輯器裡的品項是不是加料：管理員勾過就用勾的，沒勾過就看分類（加料／配料／加購） */
@@ -888,7 +956,7 @@
   function foldCardHtml_(k, title, chips, hint) {
     var open = pubOpen_(k);
     var h = '<div class="card fold"><button class="foldhead" data-act="pubFold" data-k="' + k + '" aria-expanded="' + open + '">' +
-      '<span>' + title + '（' + chips.length + '）</span><span class="muted">' + (open ? '收起 ▾' : '展開 ▸') + '</span></button>';
+      '<span>' + title + '（' + chips.length + '）</span><span class="muted small">' + (open ? '收起 ' + icon('chevronDown') : '展開 ' + icon('chevronRight')) + '</span></button>';
     if (!open) return h + '</div>';
     if (chips.length > 8) h += '<input class="txt" type="search" data-pubsearch="' + k + '" placeholder="搜尋店名" style="margin-top:8px">';
     return h + '<div class="storechips" data-chips="' + k + '">' + chips.join('') + '</div>' +
@@ -913,34 +981,34 @@
   function publishHtml() {
     var d = S.draft, h = '';
     if (S.published) {
-      h += '<div class="card"><h2>🎉 已發布「' + esc(S.published.store) + '」</h2>' +
+      h += '<div class="card"><h2>' + icon('checkCircle') + '已發布「' + esc(S.published.store) + '」</h2>' +
         (S.publishedPush ? '<div class="banner ' + (S.publishedPush.ok ? 'ok">已推播到群組' : 'err">' + esc(S.publishedPush.error)) + '</div>' : '') +
         '<p class="muted">接下來把點餐連結給大家（以下兩種都不會用到推播額度）：</p>' +
-        '<button class="btn primary block" data-act="share">用我的 LINE 分享到群組</button>' +
-        '<button class="btn block" style="margin-top:8px" data-act="copyLink">複製點餐連結</button>' +
+        '<button class="btn primary block lg" data-act="share">' + icon('share') + '用我的 LINE 分享到群組</button>' +
+        '<button class="btn block" style="margin-top:8px" data-act="copyLink">' + icon('link') + '複製點餐連結</button>' +
         '<p class="muted small">或在群組輸入「今日菜單」，機器人會回覆所有開放中菜單的點餐按鈕。</p>' +
         '<p class="muted small">其他開放中的菜單不受影響，大家在點餐頁上方可以切換（例如便當＋飲料）。</p>' +
-        '<button class="btn block" style="margin-top:8px" data-act="newDraft">再發布另一份菜單</button></div>';
+        '<button class="btn block" style="margin-top:8px" data-act="newDraft">' + icon('plus') + '再發布另一份菜單</button></div>';
       var ps = S.publishedStore;
       if (ps) {
         var same = findStoreByName_(ps.store);
-        h += '<div class="card"><h2>⭐ 常用店家</h2>';
+        h += '<div class="card"><h2>' + icon('star') + '常用店家</h2>';
         if (S.savedStoreMsg) h += '<div class="banner ok">' + esc(S.savedStoreMsg) + (S.storeSaving ? ' <span class="muted small"><span class="spinner inline"></span> 同步中…</span>' : '') + '</div>' +
-          '<div class="storechips"><span class="btn sm">' + (S.storeSaving ? '<span class="spinner inline"></span> ' : '⭐ ') + esc(S.publishedStore.store) + '</span></div>';
+          '<div class="storechips"><span class="btn sm">' + (S.storeSaving ? '<span class="spinner inline"></span> ' : icon('star') + ' ') + esc(S.publishedStore.store) + '</span></div>';
         else if (same) {
           h += '<p class="muted">常用店家裡已經有「' + esc(same.name) + '」（' + same.itemCount + ' 項，更新於 ' + esc(same.updatedText) + '）。</p>' +
             '<button class="btn block" data-act="savePublishedStore" data-mode="replace">用這次的菜單更新「' + esc(same.name) + '」</button>' +
             '<button class="btn block" style="margin-top:8px" data-act="savePublishedStore" data-mode="merge">合併到「' + esc(same.name) + '」（同名品項更新價格，新品項加在後面）</button>';
         } else {
           h += '<p class="muted">把這家存成常用店家，下次不用再拍照。</p>' +
-            '<button class="btn block" data-act="savePublishedStore" data-mode="replace">⭐ 存成常用店家</button>';
+            '<button class="btn block" data-act="savePublishedStore" data-mode="replace">' + icon('star') + '存成常用店家</button>';
         }
         h += '</div>';
       }
       return h;
     }
     if (S.stores.length) {
-      h += foldCardHtml_('stores', '⭐ 常用店家', S.stores.map(function (st) {
+      h += foldCardHtml_('stores', icon('star') + '常用店家', S.stores.map(function (st) {
         return '<button class="btn sm" data-act="useStore" data-id="' + esc(st.storeId) + '" data-name="' + esc(st.name) + '">' + esc(st.name) + ' <span class="muted small">' + st.itemCount + ' 項</span></button>';
       }), '點一下就帶入那家的菜單，只要設定截止時間就能發布。');
     }
@@ -951,24 +1019,24 @@
       seenStore[k] = true; return true;
     });
     if (past.length) {
-      h += foldCardHtml_('past', '📋 複製之前的菜單', past.map(function (m) {
+      h += foldCardHtml_('past', icon('clipboard') + '複製之前的菜單', past.map(function (m) {
         return '<button class="btn sm" data-act="copyMenu" data-id="' + esc(m.menuId) + '" data-name="' + esc(m.store) + '"' + (S.copyingMenu ? ' disabled' : '') + '>' +
           (S.copyingMenu === m.menuId ? '<span class="spinner inline"></span> ' : '') + esc(m.store) +
           ' <span class="muted small">' + esc(formatDate_(m.cutoff)) + '</span></button>';
       }), '帶入那份菜單的店名、電話、品項和價格，設定新的截止時間就能再開一次。');
     }
-    h += '<div class="card"><h2>① 拍菜單，讓 AI 辨識</h2>' +
-      '<label class="btn primary block" for="photoInput">📷 拍照或選照片</label>' +
+    h += '<div class="card"><h2><span class="step">1</span>拍菜單，讓 AI 辨識</h2>' +
+      '<label class="dropzone" for="photoInput">' + icon('camera') + (S.photo ? '換一張照片' : '拍照或選照片') + '<small>拍清楚整張菜單，AI 會幫你整理品項和價格</small></label>' +
       photoStatusHtml_('') +
       (S.photo && !S.photoLoading ? '<img class="photo" src="' + S.photo.dataUrl + '" alt="菜單照片">' : '') +
       (S.extractError ? '<div class="banner err detail">' + esc(S.extractError) + '</div>' : '') +
       (S.photo && !S.photoLoading ? '<button class="btn block" data-act="extract"' + (S.extracting ? ' disabled' : '') + '>' +
-        (S.extracting ? '<span class="spinner inline"></span> <span id="extractProgress">' + extractProgressText() + '</span>' : '🤖 用 AI 辨識這張照片') + '</button>' : '') +
+        (S.extracting ? '<span class="spinner inline"></span> <span id="extractProgress">' + extractProgressText() + '</span>' : icon('sparkles') + '用 AI 辨識這張照片') + '</button>' : '') +
       '<p class="muted small">照片會先在手機上縮小再上傳。AI 可能會看錯，請務必核對下面的品項和價格。</p>' +
       debugPanelHtml_() + '</div>';
 
     h += itemsEditorHtml_(d.items, '');
-    h += '<div class="card"><h2>③ 店家與截止時間</h2>' +
+    h += '<div class="card"><h2><span class="step">3</span>店家與截止時間</h2>' +
       '<div class="label">店名 *</div><input class="txt" data-field="store" maxlength="40" value="' + esc(d.store) + '" placeholder="例如：好味便當">' +
       '<div class="label">店家電話（選填）</div><input class="txt" data-field="phone" inputmode="tel" maxlength="30" value="' + esc(d.phone) + '">' +
       '<div class="label">點餐截止時間 *</div><input class="txt" type="datetime-local" data-field="cutoff" value="' + esc(d.cutoff) + '">' +
@@ -977,8 +1045,8 @@
       S.groups.map(function (g) { return '<option value="' + esc(g.groupId) + '"' + (d.pushGroupId === g.groupId ? ' selected' : '') + '>推播到：' + esc(g.name) + '</option>'; }).join('') +
       '</select><p class="muted small">推播會用掉 LINE 免費額度，群組有幾個人就算幾則。不推播的話，可以用「分享」按鈕或在群組輸入「今日菜單」，都不用錢。' +
       (S.groups.length ? '' : '<br>（機器人還沒加入任何群組，或群組裡還沒人說過話。）') + '</p>' +
-      '<button class="btn primary block" style="margin-top:10px" data-act="publish"' + (S.publishing ? ' disabled' : '') + '>' + (S.publishing ? '發布中…' : '🚀 發布今日菜單') + '</button>' +
-      '<p class="muted small">只想先存菜單、還不發布？到上方「<a href="#" data-act="aview" data-v="stores">常用店家</a>」→「＋ 新增店家」→ 拍照讓 AI 辨識 → 儲存。之後在這頁點那家就能帶入。</p></div>';
+      '<div class="pubbar"><button class="btn primary block lg" data-act="publish"' + (S.publishing ? ' disabled' : '') + '>' + (S.publishing ? '<span class="spinner inline"></span> 發布中…' : icon('send') + '發布今日菜單') + '</button></div>' +
+      '<p class="muted small">只想先存菜單、還不發布？到上方「<a href="#" data-act="aview" data-v="stores">常用店家</a>」→「新增店家」→ 拍照讓 AI 辨識 → 儲存。之後在這頁點那家就能帶入。</p></div>';
     return h;
   }
 
@@ -987,7 +1055,7 @@
       (S.menus.length ? '' : '<option>（還沒有菜單）</option>') +
       S.menus.map(function (m) {
         return '<option value="' + esc(m.menuId) + '"' + (m.menuId === S.sumMenuId ? ' selected' : '') + '>' + esc(m.cutoffText + ' ' + m.store + (m.open ? '（開放中）' : '')) + '</option>';
-      }).join('') + '</select><button class="btn sm" data-act="refresh">↻ 重新整理</button></div></div>';
+      }).join('') + '</select><button class="btn sm" data-act="refresh">' + icon('refresh') + '重新整理</button></div></div>';
     if (S.sumLoading && !S.sum) return h + '<div class="loading"><div class="spinner"></div>統計中…</div>';
     var r = S.sum;
     if (!r || !r.menu) return h + '<div class="empty">還沒有資料</div>';
@@ -998,23 +1066,23 @@
       '<div class="stat"><b>' + s.totalQty + '</b><span>總份數</span></div>' +
       '<div class="stat"><b>' + s.personCount + '</b><span>點餐人數</span></div>' +
       '<div class="stat"><b>' + money(s.grandTotal) + '</b><span>總金額</span></div>' +
-      '<div class="stat st-ok"><b>' + money(s.confirmedTotal) + '</b><span>✅ 已確認收款（' + s.paidCount + ' 人）</span></div>' +
-      '<div class="stat st-warn"><b>' + money(s.claimedTotal) + '</b><span>🕓 自稱已付（' + s.claimedCount + ' 人）</span></div>' +
-      '<div class="stat st-none"><b>' + money(s.noneTotal) + '</b><span>⬜ 未付（' + s.noneCount + ' 人）</span></div></div>' +
+      '<div class="stat st-ok"><b>' + money(s.confirmedTotal) + '</b><span>已確認收款（' + s.paidCount + ' 人）</span></div>' +
+      '<div class="stat st-warn"><b>' + money(s.claimedTotal) + '</b><span>自稱已付（' + s.claimedCount + ' 人）</span></div>' +
+      '<div class="stat st-none"><b>' + money(s.noneTotal) + '</b><span>未付（' + s.noneCount + ' 人）</span></div></div>' +
       '<div class="muted small" style="margin:-4px 0 10px">還沒確認收到的總額：<b>' + money(s.unpaidTotal) + '</b>' +
-      (s.refundCount ? '<br>↩️ 要退款：<b>' + money(s.refundTotal) + '</b>（' + s.refundCount + ' 人，多付或取消訂單）' : '') + '</div>' +
+      (s.refundCount ? '<br>要退款：<b>' + money(s.refundTotal) + '</b>（' + s.refundCount + ' 人，多付或取消訂單）' : '') + '</div>' +
       (m.open
-        ? '<button class="btn danger block" data-act="closeMenu">⏹ 現在結單（停止點餐）</button>'
-        : '<button class="btn block" data-act="reopen">↩️ 重新開放點餐</button>') +
-      '<div class="row" style="margin-top:8px"><button class="btn sm" data-act="share">分享點餐連結</button>' +
-      (S.groups.length ? '<button class="btn sm" data-act="pushAgain">推播到群組</button>' : '') +
-      '<button class="btn sm" data-act="copyMenu" data-id="' + esc(m.menuId) + '">📋 複製這份菜單再開一次</button></div></div>';
+        ? '<button class="btn danger block" data-act="closeMenu">' + icon('lock') + '現在結單（停止點餐）</button>'
+        : '<button class="btn block" data-act="reopen">' + icon('undo') + '重新開放點餐</button>') +
+      '<div class="btnrow"><button class="btn sm" data-act="share">' + icon('share') + '分享點餐連結</button>' +
+      (S.groups.length ? '<button class="btn sm" data-act="pushAgain">' + icon('send') + '推播到群組</button>' : '') +
+      '<button class="btn sm" data-act="copyMenu" data-id="' + esc(m.menuId) + '">' + icon('clipboard') + '複製這份菜單再開一次</button></div></div>';
 
-    h += '<div class="card"><h2>📞 打給店家用</h2><pre class="calltext">' + esc(r.callText) + '</pre>' +
-      '<div class="row"><button class="btn primary sm" data-act="copyCall">複製文字</button>' +
-      (m.phone ? '<a class="btn sm" href="tel:' + esc(m.phone.replace(/[^\d+]/g, '')) + '">撥打 ' + esc(m.phone) + '</a>' : '') + '</div></div>';
+    h += '<div class="card"><h2>' + icon('phone') + '打給店家用</h2><pre class="calltext">' + esc(r.callText) + '</pre>' +
+      '<div class="row"><button class="btn primary sm" data-act="copyCall">' + icon('copy') + '複製文字</button>' +
+      (m.phone ? '<a class="btn sm" href="tel:' + esc(m.phone.replace(/[^\d+]/g, '')) + '">' + icon('phone') + '撥打 ' + esc(m.phone) + '</a>' : '') + '</div></div>';
 
-    h += '<div class="card"><h2>🍱 品項統計</h2>';
+    h += '<div class="card"><h2>' + icon('utensils') + '品項統計</h2>';
     if (!s.items.length) h += '<p class="muted">還沒有人點餐</p>';
     s.items.forEach(function (g) {
       h += '<div class="agg"><div class="top"><span>' + esc(g.label) + '</span><span><span class="qty">×' + g.qty + '</span> <span class="muted small">' + money(g.subtotal) + '</span></span></div><ul>';
@@ -1025,7 +1093,7 @@
     });
     h += '</div>';
 
-    h += '<div class="card"><h2>👥 每人明細・收錢</h2>';
+    h += '<div class="card"><h2>' + icon('users') + '每人明細・收錢</h2>';
     if (!s.people.length) h += '<p class="muted">還沒有人點餐</p>';
     s.people.forEach(function (p) {
       var st = p.payStatus || (p.paid ? 'confirmed' : 'unpaid');
@@ -1049,9 +1117,9 @@
     if (s.people.length) {
       h += '<p class="muted small">已確認 ' + money(s.confirmedTotal) + '，自稱已付待確認 ' + money(s.claimedTotal) + '，未付 ' + money(s.noneTotal) + '。收到錢（或同事說已付、你查過帳）再按「確認收款」。' +
         '同事確認收款後又加點，只要收差額；改少或取消的人顯示「要退」，退完錢按「已退款」。</p>' +
-        '<div class="row"><button class="btn sm" data-act="shareUnpaid">分享未付名單到群組</button><button class="btn sm" data-act="copyUnpaid">複製未付名單</button></div>';
+        '<div class="btnrow"><button class="btn sm" data-act="shareUnpaid">' + icon('share') + '分享未付名單到群組</button><button class="btn sm" data-act="copyUnpaid">' + icon('copy') + '複製未付名單</button></div>';
     }
-    if (s.hasUnknownPrice) h += '<p class="banner warn">有品項沒有標價（時價），金額以 $0 計算，請自己補收。</p>';
+    if (s.hasUnknownPrice) h += '<p class="banner warn">' + icon('alert') + '<span>有品項沒有標價（時價），金額以 $0 計算，請自己補收。</span></p>';
     h += '</div>';
     return h;
   }
@@ -1146,7 +1214,7 @@
     var loading = scope === 'store' ? S.storePhotoLoading : S.photoLoading;
     var err = scope === 'store' ? S.storePhotoError : S.photoError;
     if (loading) return '<div class="banner info"><span class="spinner inline"></span> 讀取照片中…（iPhone 第一次可能要幾秒）</div>';
-    if (err) return '<div class="banner err">⚠️ ' + esc(err) + '</div>';
+    if (err) return '<div class="banner err">' + icon('alert') + '<span>' + esc(err) + '</span></div>';
     return '';
   }
   var photoSeq_ = { '': 0, store: 0 };
@@ -1333,6 +1401,7 @@
       else setPersonPaid_(p, prev.paidAmount, prev.confirmedAt);
       recomputePayTotals_(sm); render();
       toast('儲存失敗：' + e.message, 4000);
+      if (/剛剛改過/.test(e.message)) loadSummary();
     });
   }
   function unpaidText() {
@@ -1353,28 +1422,28 @@
     if (e) {
       var img = e.removeImage ? '' : e.image;
       return '<div class="card"><div class="row between"><h2 style="margin:0">' + (e.payId ? '編輯收款方式' : '新增收款方式') + '</h2>' +
-        '<button class="btn sm" data-act="payBack">← 回列表</button></div>' +
+        '<button class="btn sm" data-act="payBack">' + icon('arrowLeft') + '回列表</button></div>' +
         '<div class="label">名稱 *（大家會看到）</div><input class="txt" data-pfield="label" maxlength="20" value="' + esc(e.label) + '" placeholder="例如：LINE Pay、街口、玉山銀行">' +
-        '<label class="drinkchk" style="margin-top:12px"><input type="checkbox" id="payLinePay"' + (e.linePay ? ' checked' : '') + '> 💚 顯示 LINE Pay 轉帳按鈕</label>' +
+        '<label class="drinkchk" style="margin-top:12px"><input type="checkbox" id="payLinePay"' + (e.linePay ? ' checked' : '') + '> 顯示 LINE Pay 轉帳按鈕</label>' +
         (e.linePay ? '<div class="label">同事要搜尋的名字</div><input class="txt" data-pfield="linePayName" maxlength="30" value="' + esc(e.linePayName) + '" placeholder="你在 LINE 上的名字">' +
           '<p class="muted small">同事按按鈕會打開 LINE Pay 的轉帳好友清單，搜尋這個名字找到你，再輸入金額轉帳。</p>' : '') +
         '<div class="label">收款圖片（QR code）</div>' +
-        '<label class="btn block" for="payImageInput">📷 選擇或拍攝圖片</label>' +
-        (img ? '<img class="payqr" src="' + esc(img) + '" alt="預覽"><button class="btn danger sm" data-act="payRemoveImage">移除圖片</button>' : '<p class="muted small">建議直接用 App 裡「收款碼」的截圖，網頁會自動縮小。只剩 QR code 最清楚。</p>') +
+        '<label class="dropzone" for="payImageInput">' + icon('camera') + (img ? '換一張圖片' : '選擇或拍攝圖片') + '<small>收款碼截圖，網頁會自動縮小</small></label>' +
+        (img ? '<img class="payqr" src="' + esc(img) + '" alt="預覽"><button class="btn ghost danger sm" data-act="payRemoveImage">' + icon('trash') + '移除圖片</button>' : '<p class="muted small">建議直接用 App 裡「收款碼」的截圖，網頁會自動縮小。只剩 QR code 最清楚。</p>') +
         '<div class="label">備註（選填，例如銀行帳號、轉帳說明）</div>' +
         '<textarea class="txt" data-pfield="note" rows="3" maxlength="300" placeholder="例如：玉山銀行 808\n帳號 0123-456-789012">' + esc(e.note) + '</textarea>' +
-        '<button class="btn primary block" style="margin-top:12px" data-act="paySave"' + (S.payBusy ? ' disabled' : '') + '>' + (S.payBusy ? '儲存中…' : '💾 儲存') + '</button>' +
-        (e.payId ? '<button class="btn danger block" style="margin-top:8px" data-act="payDelete">🗑 刪除這個收款方式</button>' : '') + '</div>';
+        '<button class="btn primary block" style="margin-top:12px" data-act="paySave"' + (S.payBusy ? ' disabled' : '') + '>' + (S.payBusy ? '<span class="spinner inline"></span> 儲存中…' : icon('save') + '儲存') + '</button>' +
+        (e.payId ? '<button class="btn ghost danger block" style="margin-top:8px" data-act="payDelete">' + icon('trash') + '刪除這個收款方式</button>' : '') + '</div>';
     }
-    var h = '<div class="card"><div class="row between"><h2 style="margin:0">💳 收款方式（' + (S.payMethods ? S.payMethods.length : 0) + '）</h2>' +
-      '<button class="btn primary sm" data-act="payNew">＋ 新增</button></div>' +
+    var h = '<div class="card"><div class="row between"><h2 style="margin:0">' + icon('wallet') + '收款方式（' + (S.payMethods ? S.payMethods.length : 0) + '）</h2>' +
+      '<button class="btn primary sm" data-act="payNew">' + icon('plus') + '新增</button></div>' +
       '<p class="muted small">同事送出訂單後，會看到這裡設定的收款碼和「我付了」按鈕。圖片和備註會一直保留，每天不用重新設定。</p>';
     if (S.payMethods === null) h += '<div class="loading"><div class="spinner"></div>載入中…</div>';
-    else if (!S.payMethods.length) h += '<div class="empty"><div class="big">💳</div>還沒有收款方式<br><span class="small">新增 LINE Pay、街口或銀行轉帳的 QR code。</span></div>';
+    else if (!S.payMethods.length) h += '<div class="empty"><div class="big">' + icon('card', 'xl') + '</div>還沒有收款方式<br><span class="small">新增 LINE Pay、街口或銀行轉帳的 QR code。</span></div>';
     else S.payMethods.forEach(function (m) {
-      h += '<div class="store-row">' + (m.image ? '<img class="paythumb" src="' + esc(m.image) + '" alt="">' : '<div class="paythumb none">' + (m.hasImage ? '…' : '🏦') + '</div>') +
+      h += '<div class="store-row">' + (m.image ? '<img class="paythumb" src="' + esc(m.image) + '" alt="">' : '<div class="paythumb none">' + (m.hasImage ? '<span class="spinner inline"></span>' : icon('bank', 'lg')) + '</div>') +
         '<div class="info"><div class="nm">' + esc(m.label) + '</div>' +
-        (m.linePay ? '<div class="muted small">💚 LINE Pay 轉帳按鈕' + (m.linePayName ? '（搜尋「' + esc(m.linePayName) + '」）' : '') + '</div>' : '') + (m.note ? '<div class="muted small" style="white-space:pre-line">' + esc(m.note) + '</div>' : '') + '</div>' +
+        (m.linePay ? '<div class="muted small">LINE Pay 轉帳按鈕' + (m.linePayName ? '（搜尋「' + esc(m.linePayName) + '」）' : '') + '</div>' : '') + (m.note ? '<div class="muted small" style="white-space:pre-line">' + esc(m.note) + '</div>' : '') + '</div>' +
         '<button class="btn sm" data-act="payEdit" data-id="' + esc(m.payId) + '">編輯</button></div>';
     });
     return h + '</div>';
@@ -1401,7 +1470,6 @@
       // 舊版後端不認得 linePay，回傳的資料裡不會有這個欄位
       var oldBackend = e.linePay && (r.methods || []).length && (r.methods || []).every(function (m) { return m.linePay === undefined; });
       toast(oldBackend ? '已儲存，但後端還是舊版，LINE Pay 轉帳按鈕要等 Apps Script 更新後才會出現' : '已儲存', oldBackend ? 6000 : undefined);
-      if (/剛剛改過/.test(e.message)) loadSummary();
     }).catch(function (err) { S.payBusy = false; render(); toast(err.message, 5000); });
   }
   /** 打開 LINE Pay 的轉帳好友清單（在 LINE 裡用新視窗開，點餐頁不會被關掉） */
@@ -1486,18 +1554,18 @@
   function storesHtml() {
     var e = S.storeEdit;
     if (e) return storeEditorHtml(e);
-    var h = '<div class="card"><div class="row between"><h2 style="margin:0">⭐ 常用店家（' + S.stores.length + '）</h2>' +
-      '<button class="btn primary sm" data-act="newStore">＋ 新增店家</button></div>' +
+    var h = '<div class="card"><div class="row between"><h2 style="margin:0">' + icon('star') + '常用店家（' + S.stores.length + '）</h2>' +
+      '<button class="btn primary sm" data-act="newStore">' + icon('plus') + '新增店家</button></div>' +
       '<p class="muted small">存起來的店家，下次發布不用再拍照。</p>';
-    if (!S.stores.length) h += '<div class="empty"><div class="big">🏪</div>還沒有常用店家<br><span class="small">發布菜單後可以一鍵存成常用店家，或在這裡新增。</span></div>';
+    if (!S.stores.length) h += '<div class="empty"><div class="big">' + icon('store', 'xl') + '</div>還沒有常用店家<br><span class="small">發布菜單後可以一鍵存成常用店家，或在這裡新增。</span></div>';
     S.stores.forEach(function (st) {
       if (st.saving) {
-        h += '<div class="store-row"><div class="info"><div class="nm"><span class="spinner inline"></span> ' + esc(st.name) + '</div><div class="muted small">儲存中…</div></div></div>';
+        h += '<div class="store-row"><span class="avatar">' + icon('store', 'lg') + '</span><div class="info"><div class="nm"><span class="spinner inline"></span> ' + esc(st.name) + '</div><div class="muted small">儲存中…</div></div></div>';
         return;
       }
-      h += '<div class="store-row"><div class="info"><div class="nm">' + esc(st.name) + '</div>' +
-        '<div class="muted small">' + st.itemCount + ' 個品項' + (st.phone ? '・📞 ' + esc(st.phone) : '') + '・更新於 ' + esc(st.updatedText) + '</div></div>' +
-        '<button class="btn primary sm" data-act="useStore" data-id="' + esc(st.storeId) + '">用這家發布</button>' +
+      h += '<div class="store-row"><span class="avatar">' + icon('store', 'lg') + '</span><div class="info"><div class="nm">' + esc(st.name) + '</div>' +
+        '<div class="muted small">' + st.itemCount + ' 個品項' + (st.phone ? '・' + esc(st.phone) : '') + '・更新於 ' + esc(st.updatedText) + '</div></div>' +
+        '<button class="btn primary sm" data-act="useStore" data-id="' + esc(st.storeId) + '">發布</button>' +
         '<button class="btn sm" data-act="editStore" data-id="' + esc(st.storeId) + '">編輯</button></div>';
     });
     h += '</div>';
@@ -1506,18 +1574,18 @@
 
   function storeEditorHtml(e) {
     var h = '<div class="card"><div class="row between"><h2 style="margin:0">' + (e.storeId ? '編輯店家' : '新增店家') + '</h2>' +
-      '<button class="btn sm" data-act="backStores">← 回列表</button></div>' +
+      '<button class="btn sm" data-act="backStores">' + icon('arrowLeft') + '回列表</button></div>' +
       (e.updatedText ? '<div class="muted small">上次更新：' + esc(e.updatedText) + '</div>' : '') +
       '<div class="label">店名 *</div><input class="txt" data-sfield="name" maxlength="40" value="' + esc(e.name) + '">' +
       '<div class="label">店家電話（選填）</div><input class="txt" data-sfield="phone" inputmode="tel" maxlength="30" value="' + esc(e.phone) + '"></div>';
-    h += '<div class="card"><h2>📷 用照片更新品項（選填）</h2>' +
-      '<label class="btn block" for="storePhotoInput">拍新的菜單照片</label>' +
+    h += '<div class="card"><h2>' + icon('camera') + '用照片更新品項（選填）</h2>' +
+      '<label class="dropzone" for="storePhotoInput">' + icon('camera') + '拍新的菜單照片<small>AI 辨識後可以取代或合併目前的品項</small></label>' +
       photoStatusHtml_('store') +
       (e.photo && !S.storePhotoLoading ? '<img class="photo" src="' + e.photo.dataUrl + '" alt="菜單照片">' : '') +
       (e.extractError ? '<div class="banner err detail">' + esc(e.extractError) + '</div>' : '') +
       debugPanelHtml_() +
       (e.photo && !S.storePhotoLoading ? '<button class="btn block" data-act="storeExtract"' + (S.extracting ? ' disabled' : '') + '>' +
-        (S.extracting ? '<span class="spinner inline"></span> <span id="extractProgress">' + extractProgressText() + '</span>' : '🤖 用 AI 辨識這張照片') + '</button>' : '');
+        (S.extracting ? '<span class="spinner inline"></span> <span id="extractProgress">' + extractProgressText() + '</span>' : icon('sparkles') + '用 AI 辨識這張照片') + '</button>' : '');
     if (e.recognized) {
       h += '<div class="banner warn">AI 辨識到 ' + e.recognized.length + ' 個品項：' +
         esc(e.recognized.slice(0, 5).map(function (it) { return it.name + (it.price == null ? '' : ' $' + it.price); }).join('、')) +
@@ -1527,9 +1595,9 @@
     }
     h += '</div>';
     h += itemsEditorHtml_(e.items, 'store');
-    h += '<div class="card"><button class="btn primary block" data-act="saveStore">💾 儲存店家</button>' +
+    h += '<div class="card"><button class="btn primary block lg" data-act="saveStore">' + icon('save') + '儲存店家</button>' +
       (e.storeId ? '<button class="btn block" style="margin-top:8px" data-act="useStore" data-id="' + esc(e.storeId) + '">用這家發布今日菜單</button>' +
-        '<button class="btn danger block" style="margin-top:8px" data-act="deleteStore">🗑 刪除這個店家</button>' : '') + '</div>';
+        '<button class="btn ghost danger block" style="margin-top:8px" data-act="deleteStore">' + icon('trash') + '刪除這個店家</button>' : '') + '</div>';
     return h;
   }
 
@@ -1636,7 +1704,7 @@
     var tmpId = same ? same.storeId : 'tmp' + Date.now();
     var optimistic = { storeId: tmpId, name: ps.store, phone: ps.phone, items: ps.items, itemCount: ps.items.length, updatedAt: Date.now(), updatedText: formatTime_(Date.now()), saving: true };
     S.stores = [optimistic].concat(S.stores.filter(function (x) { return x.storeId !== tmpId; }));
-    S.savedStoreMsg = !same ? '已存成常用店家 ⭐' : (mode === 'merge' ? '已合併到常用店家 ⭐' : '已更新常用店家 ⭐');
+    S.savedStoreMsg = !same ? '已存成常用店家' : (mode === 'merge' ? '已合併到常用店家' : '已更新常用店家');
     S.storeSaving = true;
     render();
     api('saveStore', { storeId: same ? same.storeId : undefined, name: ps.store, phone: ps.phone, items: ps.items, mode: mode, keepPhoneIfEmpty: true })
@@ -1746,7 +1814,7 @@
       }
       case 'zoom': {
         var zm = (S.payMethods || []).filter(function (x) { return x.payId === el.dataset.id; })[0];
-        if (zm && zm.image) showSheet('<div class="sheet"><button class="close" data-act="closeSheet">✕</button><h3>' + esc(zm.label) + '</h3>' +
+        if (zm && zm.image) showSheet('<div class="sheet"><button class="close" data-act="closeSheet" aria-label="關閉">' + icon('x') + '</button><h3>' + esc(zm.label) + '</h3>' +
           '<img class="payqr big" src="' + esc(zm.image) + '" alt=""><p class="muted small">在 LINE 裡長按圖片可以儲存或掃描。</p></div>');
         break;
       }

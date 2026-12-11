@@ -8,7 +8,7 @@
   var $sheet = document.getElementById('sheet');
 
 
-  var APP_BUILD = '20261212-design';
+  var APP_BUILD = '20261212-notes';
   var pickerPending_ = false;
 
   /* ---------------- 除錯紀錄（給 iPhone 拍照問題用） ---------------- */
@@ -458,7 +458,8 @@
       (m.phone ? '<a class="phonebtn" href="tel:' + esc(m.phone.replace(/[^\d+]/g, '')) + '">' + icon('phone') + esc(m.phone) + '</a>' : '') + '</div>' +
       '<div class="store">' + esc(m.store) + '</div>' +
       '<div class="meta' + (soon ? ' soon' : '') + '">' + icon('clock') + '<span>' + esc(m.cutoffText) + ' 截止 ' + remainText(m) + '</span></div>' +
-      (m.note ? '<div class="meta">' + icon('note') + '<span>' + esc(m.note) + '</span></div>' : '') + '</div>';
+      (m.note ? '<div class="meta">' + icon('note') + '<span>' + esc(m.note) + '</span></div>' : '') +
+      (m.storeNotes ? '<details class="storenotes"><summary>' + icon('alert') + '店家注意事項' + icon('chevronDown') + '</summary><div class="body">' + esc(m.storeNotes) + '</div></details>' : '') + '</div>';
 
     if (S.myOrder && !S.dirty && !orderHasLines_(S.myOrder)) {
       h += '<div class="banner warn">' + icon('alert') + '<span>你已取消這份訂單' + (m.open ? '，截止前還可以重新點。' : '。') + '</span></div>';
@@ -837,7 +838,7 @@
   }
   function loadDraft() {
     try { S.draft = JSON.parse(localStorage.getItem('lunch_admin_draft') || 'null'); } catch (e) {}
-    if (!S.draft) S.draft = { store: '', phone: '', note: '', cutoff: '', items: [], pushGroupId: '' };
+    if (!S.draft) S.draft = { store: '', phone: '', note: '', storeNotes: '', cutoff: '', items: [], pushGroupId: '' };
     if (!S.draft.cutoff || parseCutoff_(S.draft.cutoff) <= Date.now()) S.draft.cutoff = defaultCutoff();
   }
   function saveAdminDraft() { try { localStorage.setItem('lunch_admin_draft', JSON.stringify(S.draft)); } catch (e) {} }
@@ -1041,6 +1042,7 @@
       '<div class="label">店家電話（選填）</div><input class="txt" data-field="phone" inputmode="tel" maxlength="30" value="' + esc(d.phone) + '">' +
       '<div class="label">點餐截止時間 *</div><input class="txt" type="datetime-local" data-field="cutoff" value="' + esc(d.cutoff) + '">' +
       '<div class="label">給大家的備註（選填）</div><input class="txt" data-field="note" maxlength="100" value="' + esc(d.note) + '" placeholder="例如：12:00 送到 3 樓">' +
+      '<div class="label">店家注意事項（選填）</div><textarea class="txt" data-field="storeNotes" rows="3" maxlength="300" placeholder="例如：本店飲品使用台灣鮮乳">' + esc(d.storeNotes || '') + '</textarea>' +
       '<div class="label">發布後推播到群組？</div><select class="txt" data-field="pushGroupId"><option value="">不推播（建議，省額度）</option>' +
       S.groups.map(function (g) { return '<option value="' + esc(g.groupId) + '"' + (d.pushGroupId === g.groupId ? ' selected' : '') + '>推播到：' + esc(g.name) + '</option>'; }).join('') +
       '</select><p class="muted small">推播會用掉 LINE 免費額度，群組有幾個人就算幾則。不推播的話，可以用「分享」按鈕或在群組輸入「今日菜單」，都不用錢。' +
@@ -1289,6 +1291,7 @@
       }
       if (!S.draft.store && res.store) S.draft.store = res.store;
       if (!S.draft.phone && res.phone) S.draft.phone = res.phone;
+      if (!cleanText_(S.draft.storeNotes) && res.notes) S.draft.storeNotes = res.notes;
       saveAdminDraft(); render();
       toast('辨識到 ' + (res.items || []).length + ' 個品項，請核對價格');
     }).catch(function (e) { stopExtractProgress(); S.extractError = e.message; render(); toast('AI 辨識失敗，原因顯示在照片下方', 4000); });
@@ -1316,10 +1319,10 @@
     if (!confirm('確定發布「' + d.store + '」？\n共 ' + clean.length + ' 個品項' + (noPrice ? '（' + noPrice + ' 個沒有價格）' : '') +
       '\n截止：' + formatTime_(parseCutoff_(d.cutoff)) + (gname ? '\n會推播到：' + gname : ''))) return;
     S.publishing = true; render();
-    api('publishMenu', { store: d.store, phone: d.phone, note: d.note, cutoff: d.cutoff, items: clean, pushGroupId: d.pushGroupId }).then(function (r) {
+    api('publishMenu', { store: d.store, phone: d.phone, note: d.note, storeNotes: d.storeNotes || '', cutoff: d.cutoff, items: clean, pushGroupId: d.pushGroupId }).then(function (r) {
       S.publishing = false;
       S.published = r.menu; S.publishedPush = r.push;
-      S.publishedStore = { store: cleanText_(d.store, 40), phone: cleanText_(d.phone, 30), items: clean };
+      S.publishedStore = { store: cleanText_(d.store, 40), phone: cleanText_(d.phone, 30), notes: cleanNotes_(d.storeNotes, 300), items: clean };
       S.savedStoreMsg = '';
       S.sumMenuId = r.menu.menuId; S.sumPicked = true;
       try { localStorage.setItem(LAST_MENU_KEY, r.menu.menuId); } catch (e) {}
@@ -1530,7 +1533,7 @@
   }
   function storeToEdit_(st) {
     return {
-      storeId: st ? st.storeId : '', name: st ? st.name : '', phone: st ? st.phone : '',
+      storeId: st ? st.storeId : '', name: st ? st.name : '', phone: st ? st.phone : '', notes: st ? (st.notes || '') : '',
       items: st ? toDraftItems(st.items) : [], updatedText: st ? st.updatedText : '',
       dirty: false, photo: null, recognized: null
     };
@@ -1546,6 +1549,7 @@
       S.storeEdit.items = d.items.map(function (it) { return Object.assign({}, it); });
       if (!S.storeEdit.name) S.storeEdit.name = d.store;
       if (!S.storeEdit.phone) S.storeEdit.phone = d.phone;
+      if (!S.storeEdit.notes) S.storeEdit.notes = d.storeNotes || '';
     }
     S.storeEdit.dirty = true; saveStoreEdit();
     S.adminView = 'stores'; render(); window.scrollTo(0, 0);
@@ -1577,9 +1581,11 @@
       '<button class="btn sm" data-act="backStores">' + icon('arrowLeft') + '回列表</button></div>' +
       (e.updatedText ? '<div class="muted small">上次更新：' + esc(e.updatedText) + '</div>' : '') +
       '<div class="label">店名 *</div><input class="txt" data-sfield="name" maxlength="40" value="' + esc(e.name) + '">' +
-      '<div class="label">店家電話（選填）</div><input class="txt" data-sfield="phone" inputmode="tel" maxlength="30" value="' + esc(e.phone) + '"></div>';
+      '<div class="label">店家電話（選填）</div><input class="txt" data-sfield="phone" inputmode="tel" maxlength="30" value="' + esc(e.phone) + '">' +
+      '<div class="label">注意事項（選填）</div><textarea class="txt" data-sfield="notes" rows="3" maxlength="300" placeholder="例如：本店飲品使用台灣鮮乳；可自備環保杯">' + esc(e.notes || '') + '</textarea>' +
+      '<p class="muted small">發布這家店的菜單時會一起帶過去，大家在點餐頁可以展開看。</p></div>';
     h += '<div class="card"><h2>' + icon('camera') + '用照片更新品項（選填）</h2>' +
-      '<label class="dropzone" for="storePhotoInput">' + icon('camera') + '拍新的菜單照片<small>AI 辨識後可以取代或合併目前的品項</small></label>' +
+      '<label class="dropzone" for="storePhotoInput">' + icon('camera') + (e.items.length ? '拍新的菜單照片<small>AI 辨識後可以取代或合併目前的品項</small>' : '拍菜單照片<small>AI 會辨識成品項，核對後儲存</small>') + '</label>' +
       photoStatusHtml_('store') +
       (e.photo && !S.storePhotoLoading ? '<img class="photo" src="' + e.photo.dataUrl + '" alt="菜單照片">' : '') +
       (e.extractError ? '<div class="banner err detail">' + esc(e.extractError) + '</div>' : '') +
@@ -1606,7 +1612,7 @@
     if (!st) return toast('找不到這個店家');
     var d = S.draft;
     if ((d.items.length || cleanText_(d.store)) && !confirm('發布頁目前有還沒發布的內容，要用「' + st.name + '」取代嗎？')) return;
-    d.store = st.name; d.phone = st.phone; d.items = toDraftItems(st.items);
+    d.store = st.name; d.phone = st.phone; d.storeNotes = st.notes || ''; d.items = toDraftItems(st.items);
     if (!d.cutoff || parseCutoff_(d.cutoff) <= Date.now()) d.cutoff = defaultCutoff();
     saveAdminDraft();
     S.published = null; S.storeEdit = null; S.adminView = 'publish';
@@ -1619,7 +1625,7 @@
     if (!S.draft) loadDraft();
     var d = S.draft;
     if ((d.items.length || cleanText_(d.store)) && !confirm('發布頁目前有還沒發布的內容，要用「' + m.store + '」的菜單取代嗎？')) return;
-    d.store = m.store || ''; d.phone = m.phone || ''; d.note = m.note || ''; d.items = toDraftItems(m.items);
+    d.store = m.store || ''; d.phone = m.phone || ''; d.note = m.note || ''; d.storeNotes = m.storeNotes || ''; d.items = toDraftItems(m.items);
     if (!d.cutoff || parseCutoff_(d.cutoff) <= Date.now()) d.cutoff = defaultCutoff();
     saveAdminDraft();
     S.published = null; S.publishedPush = null; S.publishedStore = null; S.storeEdit = null; S.adminView = 'publish';
@@ -1645,9 +1651,17 @@
     api('extractMenu', { imageBase64: e.photo.base64, mimeType: 'image/jpeg' }).then(function (r) {
       stopExtractProgress();
       var res = r.result || {};
-      e.recognized = toDraftItems(res.items);
+      var got = toDraftItems(res.items);
       if (!e.name && res.store) e.name = res.store;
       if (!e.phone && res.phone) e.phone = res.phone;
+      if (!cleanText_(e.notes) && res.notes) e.notes = res.notes;
+      if (!e.items.length) {
+        // 還沒有品項（新增店家）：直接帶入，不用選取代或合併
+        e.items = got; e.recognized = null; e.dirty = true;
+        toast('已帶入 ' + got.length + ' 個品項，請核對後按「儲存店家」');
+      } else {
+        e.recognized = got;
+      }
       saveStoreEdit(); render();
     }).catch(function (err) { stopExtractProgress(); if (S.storeEdit) S.storeEdit.extractError = err.message; render(); toast('AI 辨識失敗，原因顯示在照片下方', 4000); });
   }
@@ -1677,7 +1691,7 @@
     var items = itemsFromDraft_(e.items);
     if (!cleanText_(e.name)) return toast('請填店名');
     if (!items.length) return toast('請至少輸入一個品項');
-    api('saveStore', { storeId: e.storeId || undefined, name: e.name, phone: e.phone, items: items }).then(function (r) {
+    api('saveStore', { storeId: e.storeId || undefined, name: e.name, phone: e.phone, notes: e.notes || '', items: items }).then(function (r) {
       S.storeEdit = null; saveStoreEdit();
       toast(r.created ? '已新增常用店家「' + r.store.name + '」' : '已更新「' + r.store.name + '」');
       if (r.stores) { S.stores = r.stores; render(); } else loadStores();
@@ -1707,7 +1721,7 @@
     S.savedStoreMsg = !same ? '已存成常用店家' : (mode === 'merge' ? '已合併到常用店家' : '已更新常用店家');
     S.storeSaving = true;
     render();
-    api('saveStore', { storeId: same ? same.storeId : undefined, name: ps.store, phone: ps.phone, items: ps.items, mode: mode, keepPhoneIfEmpty: true })
+    api('saveStore', { storeId: same ? same.storeId : undefined, name: ps.store, phone: ps.phone, notes: ps.notes || undefined, items: ps.items, mode: mode, keepPhoneIfEmpty: true })
       .then(function (r) {
         S.storeSaving = false;
         if (r.stores) S.stores = r.stores; else loadStores();

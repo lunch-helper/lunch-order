@@ -22,7 +22,8 @@
 var SHEET_MENUS = 'Menus';
 var SHEET_ORDERS = 'Orders';
 var SHEET_GROUPS = 'Groups';
-var MENU_HEADERS = ['menuId', 'createdAt', 'store', 'phone', 'cutoff', 'status', 'itemsJson', 'createdBy', 'note'];
+// storeNotes（店家注意事項）是後來加的欄位，舊的試算表會自動補上標題
+var MENU_HEADERS = ['menuId', 'createdAt', 'store', 'phone', 'cutoff', 'status', 'itemsJson', 'createdBy', 'note', 'storeNotes'];
 // claimedAt / confirmedAt 是後來加的欄位：舊試算表第一次用到時會自動補上標題，不用手動改
 // paidAmount（已確認收到的錢）是後來加的欄位，舊的試算表會自動補上標題
 var ORDER_HEADERS = ['menuId', 'userId', 'displayName', 'linesJson', 'amount', 'updatedAt', 'paid', 'claimedAt', 'confirmedAt', 'paidAmount'];
@@ -213,7 +214,7 @@ function rowToMenu_(r) {
   return {
     menuId: String(r.menuId), createdAt: Number(r.createdAt), store: String(r.store || ''),
     phone: String(r.phone || ''), cutoff: Number(r.cutoff), status: String(r.status || 'open'),
-    items: items, createdBy: String(r.createdBy || ''), note: String(r.note || ''), _row: r._row
+    items: items, createdBy: String(r.createdBy || ''), note: String(r.note || ''), storeNotes: String(r.storeNotes || ''), _row: r._row
   };
 }
 
@@ -318,7 +319,7 @@ function publicMenu_(m, now) {
   return {
     menuId: m.menuId, store: m.store, phone: m.phone, cutoff: m.cutoff,
     cutoffText: formatTime_(m.cutoff), status: m.status, open: menuIsOpen_(m, now),
-    items: m.items, note: m.note
+    items: m.items, note: m.note, storeNotes: m.storeNotes || ''
   };
 }
 
@@ -467,6 +468,7 @@ var GEMINI_PROMPT = [
   '5. category：菜單上的分類標題（例如 便當、咖哩、麵類、湯品、飲料），沒有就給空字串。',
   '6. 菜單很密的話也要把所有品項都列出來，不要漏掉、不要合併不同品項。只列菜單上真的有的品項，不要自己編造。',
   '7. store 填店名、phone 填電話（看得到的話），沒有就給空字串。',
+  '   notes：整家店的注意事項，例如菜單最下面的附註「本店飲品使用台灣鮮乳」「可自備環保杯」，每則一行（用換行分開），沒有就給空字串。只關係到特定品項的附註不要放這裡，照規則 15 寫進那些品項的 desc。',
   '8. isDrink：這個品項是不是「飲料」（可以選甜度、冰塊的，例如奶茶、紅茶、咖啡、果汁、可樂、豆漿）。是就 true，不是就 false。',
   '   注意：茶葉蛋、奶油類餐點、烏龍麵、冬瓜排骨湯這類食物不是飲料。分類標題是「飲料」「飲品」底下的品項通常是飲料。',
   '9. isAddon：這個品項是不是「加料」——菜單上「加料」「配料」「加購」「加」區塊裡、要加在別的品項上的東西（例如珍珠、椰果、蘆薈、粉圓、仙草、布丁、加蛋）。是就 true，category 填「加料」；一般可以單點的品項填 false。加料的 price 填加價金額（例如「+10」就填 10），isDrink 填 false。',
@@ -477,7 +479,11 @@ var GEMINI_PROMPT = [
   '   - 沒有附飲料的品項填 null。',
   '12. temps：飲料可以選的溫度，只能用 "冰"、"溫"、"熱"。菜單寫（冰/溫/熱）就填 ["冰","溫","熱"]，只寫（冰）就填 ["冰"]，寫（冰/熱）就填 ["冰","熱"]。看不出來、或不是飲料，給空陣列。',
   '13. 飲料有中杯、大杯兩個價格欄時，依規則 2 處理：price 填中杯價，options 填 [{"name":"中","add":0},{"name":"大","add":大杯價減中杯價}]。',
-  '14. 只輸出 JSON，不要加說明文字。'
+  '14. 圖例：菜單上常有圖例說明符號的意思（例如「冰 = 僅限冰飲」「固 = 固定糖冰」）。先讀圖例，再看每個品項有沒有標這些符號，套到那個品項上：',
+  '   - 「僅限冰飲」「只有冰的」：temps 填 ["冰"]；「僅限熱飲」：temps 填 ["熱"]。',
+  '   - 其他限制寫進 desc，例如「固定甜度」「固定無糖」「固定糖冰」「冰塊只能少冰/去冰」「最低微冰」「無咖啡因」。',
+  '15. 附註：菜單上用 * 或小字寫的附註，如果只關係到特定品項（例如「杏仁凍含牛奶／乳製品」「玄米蕎麥不額外加糖」），寫進每個相關品項的 desc（加料也算，例如杏仁凍、杏仁凍五桐茶都要寫）。品項本來就有 desc 的話，用「；」接在後面。',
+  '16. 只輸出 JSON，不要加說明文字。'
 ].join('\n');
 
 var GEMINI_SCHEMA = {
@@ -485,6 +491,7 @@ var GEMINI_SCHEMA = {
   properties: {
     store: { type: 'STRING' },
     phone: { type: 'STRING' },
+    notes: { type: 'STRING', nullable: true },
     items: {
       type: 'ARRAY',
       items: {
@@ -882,12 +889,12 @@ function apiPublishMenu_(user, req) {
   var menu = {
     menuId: 'm' + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36), createdAt: Date.now(), store: store,
     phone: cleanText_(req.phone, 30), cutoff: cutoff, status: 'open', items: items,
-    createdBy: user.userId, note: cleanText_(req.note, 100)
+    createdBy: user.userId, note: cleanText_(req.note, 100), storeNotes: cleanNotes_(req.storeNotes, 300)
   };
   withLock_(function () {
     sheet_(SHEET_MENUS, MENU_HEADERS).appendRow([
       menu.menuId, menu.createdAt, menu.store, menu.phone, menu.cutoff, menu.status,
-      JSON.stringify(menu.items), menu.createdBy, menu.note
+      JSON.stringify(menu.items), menu.createdBy, menu.note, menu.storeNotes
     ]);
     dropCache_(RECENT_MENUS_KEY_);
   });
@@ -1201,7 +1208,8 @@ function checkConfig() {
 /* ------------------------------------------------------------------ */
 
 var SHEET_STORES = 'Stores';
-var STORE_HEADERS = ['storeId', 'name', 'phone', 'itemsJson', 'createdAt', 'updatedAt'];
+// notes（注意事項）是後來加的欄位，舊的試算表會自動補上標題
+var STORE_HEADERS = ['storeId', 'name', 'phone', 'itemsJson', 'createdAt', 'updatedAt', 'notes'];
 
 var STORES_KEY_ = 'stores_v1';
 function allStores_(fresh) {
@@ -1217,14 +1225,14 @@ function readStores_() {
     try { items = JSON.parse(r.itemsJson || '[]'); } catch (e) {}
     return {
       storeId: String(r.storeId), name: String(r.name || ''), phone: String(r.phone || ''), items: items,
-      createdAt: Number(r.createdAt) || 0, updatedAt: Number(r.updatedAt) || 0, _row: r._row
+      createdAt: Number(r.createdAt) || 0, updatedAt: Number(r.updatedAt) || 0, notes: String(r.notes || ''), _row: r._row
     };
   });
 }
 
 function publicStore_(s) {
   return {
-    storeId: s.storeId, name: s.name, phone: s.phone, items: s.items,
+    storeId: s.storeId, name: s.name, phone: s.phone, items: s.items, notes: s.notes || '',
     itemCount: s.items.length, updatedAt: s.updatedAt, updatedText: formatTime_(s.updatedAt)
   };
 }
@@ -1255,6 +1263,7 @@ function apiSaveStore_(req) {
   if (!items.length) throw new Error('店家至少要有一個品項');
   if (items.length > 200) throw new Error('品項太多了（最多 200 個）');
   var phone = cleanText_(req.phone, 30);
+  var notes = cleanNotes_(req.notes, 300);
   return withLock_(function () {
     var stores = allStores_(true);
     var target = null;
@@ -1282,19 +1291,21 @@ function apiSaveStore_(req) {
     if (target) {
       // 從照片重新辨識時，照片上沒有電話就保留原本的電話
       var newPhone = (!phone && req.keepPhoneIfEmpty) ? target.phone : phone;
-      var row = [target.storeId, name, newPhone, JSON.stringify(items), target.createdAt || now, now];
+      // 舊版網頁不會送 notes：沒送就保留原本的注意事項
+      var newNotes = req.notes === undefined ? (target.notes || '') : notes;
+      var row = [target.storeId, name, newPhone, JSON.stringify(items), target.createdAt || now, now, newNotes];
       sh.getRange(target._row, 1, 1, row.length).setValues([row]);
       var tIdx = stores.indexOf(target);
-      target = { storeId: target.storeId, name: name, phone: row[2], items: items, createdAt: row[4], updatedAt: now, _row: target._row };
+      target = { storeId: target.storeId, name: name, phone: row[2], items: items, createdAt: row[4], updatedAt: now, notes: newNotes, _row: target._row };
       stores[tIdx] = target;
       dropCache_(STORES_KEY_);
       // 回傳整份清單，網頁不用再呼叫一次 listStores
       return { ok: true, store: publicStore_(target), created: false, stores: storesSorted_(stores) };
     }
     var id = 's' + now.toString(36) + Math.floor(Math.random() * 1296).toString(36);
-    sh.appendRow([id, name, phone, JSON.stringify(items), now, now]);
+    sh.appendRow([id, name, phone, JSON.stringify(items), now, now, notes]);
     dropCache_(STORES_KEY_);
-    var created = { storeId: id, name: name, phone: phone, items: items, createdAt: now, updatedAt: now };
+    var created = { storeId: id, name: name, phone: phone, items: items, createdAt: now, updatedAt: now, notes: notes };
     return { ok: true, store: publicStore_(created), created: true, stores: storesSorted_(stores.concat([created])) };
   });
 }

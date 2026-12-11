@@ -173,7 +173,7 @@ test('常用店家：只有管理員可以用；Stores 工作表自動建立', (
   assert.ok(r.ok, r.error);
   assert.strictEqual(r.created, true);
   assert.ok(gas.sheets.Stores, '第一次儲存時自動建立 Stores');
-  assert.deepStrictEqual(gas.sheets.Stores.data[0], ['storeId', 'name', 'phone', 'itemsJson', 'createdAt', 'updatedAt']);
+  assert.deepStrictEqual(gas.sheets.Stores.data[0], ['storeId', 'name', 'phone', 'itemsJson', 'createdAt', 'updatedAt', 'notes']);
   assert.ok(r.store.updatedText);
 });
 

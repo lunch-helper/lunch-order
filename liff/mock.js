@@ -42,7 +42,8 @@
       cutoff: now + 95 * 60000, status: 'open', items: sampleItems, note: '12:00 送到 3 樓'
     }, {
       menuId: 'mdrink', createdAt: now - 1800e3, store: '茶湯會', phone: '02-2555-1234',
-      cutoff: now + 125 * 60000, status: 'open', items: drinkItems, note: '下午茶 14:30 送到'
+      cutoff: now + 125 * 60000, status: 'open', items: drinkItems, note: '下午茶 14:30 送到',
+      storeNotes: '本店飲品使用台灣鮮乳\n杏仁凍含牛奶，對乳製品過敏請注意\n可自備環保杯折 5 元'
     }],
     orders: [],
     groups: [{ groupId: 'Cmockgroup1', name: '資訊部午餐群', lastSeen: now }],
@@ -88,12 +89,12 @@
   addOrder('U4', '佳玲', [{ itemId: 'i1', qty: 1, sweet: '微糖（3分）', ice: '正常冰', addons: ['i7'] }], true, 600e3, 0, 'mdrink');
 
   function pubStore(s) {
-    return { storeId: s.storeId, name: s.name, phone: s.phone, items: s.items, itemCount: s.items.length, updatedAt: s.updatedAt, updatedText: formatTime_(s.updatedAt) };
+    return { storeId: s.storeId, name: s.name, phone: s.phone, notes: s.notes || '', items: s.items, itemCount: s.items.length, updatedAt: s.updatedAt, updatedText: formatTime_(s.updatedAt) };
   }
   function cur() { return state.menus.slice().sort(function (a, b) { return b.createdAt - a.createdAt; })[0] || null; }
   function byId(id) { return id ? state.menus.filter(function (m) { return m.menuId === id; })[0] : cur(); }
   function pub(m) {
-    return m && { menuId: m.menuId, store: m.store, phone: m.phone, cutoff: m.cutoff, cutoffText: formatTime_(m.cutoff), status: m.status, open: menuIsOpen_(m, Date.now()), items: m.items, note: m.note };
+    return m && { menuId: m.menuId, store: m.store, phone: m.phone, cutoff: m.cutoff, cutoffText: formatTime_(m.cutoff), status: m.status, open: menuIsOpen_(m, Date.now()), items: m.items, note: m.note, storeNotes: m.storeNotes || '' };
   }
   function mine(m) {
     var o = m && state.orders.filter(function (o) { return o.menuId === m.menuId && o.userId === me.userId; })[0];
@@ -133,7 +134,7 @@
     },
     cancelOrder: function (d) { return handlers.saveOrder({ menuId: d.menuId, lines: [] }); },
     extractMenu: function () {
-      return { result: { store: '阿嬤的家常麵館', phone: '02-2567-8901', items: normalizeItems_([
+      return { result: { store: '阿嬤的家常麵館', phone: '02-2567-8901', notes: '湯餃可改乾拌\n週日公休', items: normalizeItems_([
         { name: '炸醬麵', price: 70, category: '麵類', options: [{ name: '大', add: 15 }] },
         { name: '酸辣湯餃', price: 85, category: '水餃' },
         { name: '韭菜水餃（10顆）', price: 70, category: '水餃' },
@@ -147,7 +148,7 @@
       if (!cleanText_(d.store)) throw new Error('請填店名');
       var cutoff = parseCutoff_(d.cutoff);
       if (cutoff <= Date.now()) throw new Error('截止時間要晚於現在');
-      var m = { menuId: 'm' + Date.now().toString(36), createdAt: Date.now(), store: cleanText_(d.store, 40), phone: cleanText_(d.phone, 30), cutoff: cutoff, status: 'open', items: items, note: cleanText_(d.note, 100) };
+      var m = { menuId: 'm' + Date.now().toString(36), createdAt: Date.now(), store: cleanText_(d.store, 40), phone: cleanText_(d.phone, 30), cutoff: cutoff, status: 'open', items: items, note: cleanText_(d.note, 100), storeNotes: cleanNotes_(d.storeNotes, 300) };
       state.menus.push(m);
       return { menu: pub(m), push: d.pushGroupId ? { ok: true } : null, liffUrl: 'https://liff.line.me/MOCK' };
     },
@@ -225,9 +226,10 @@
       if (target) {
         target.name = name; if (d.phone || !d.keepPhoneIfEmpty) target.phone = cleanText_(d.phone, 30);
         target.items = items; target.updatedAt = Date.now();
+        if (d.notes !== undefined) target.notes = cleanNotes_(d.notes, 300);
         return { store: pubStore(target), created: false, stores: handlers.listStores().stores };
       }
-      var st = { storeId: 's' + Date.now().toString(36), name: name, phone: cleanText_(d.phone, 30), items: items, createdAt: Date.now(), updatedAt: Date.now() };
+      var st = { storeId: 's' + Date.now().toString(36), name: name, phone: cleanText_(d.phone, 30), notes: cleanNotes_(d.notes, 300), items: items, createdAt: Date.now(), updatedAt: Date.now() };
       state.stores.push(st);
       return { store: pubStore(st), created: true, stores: handlers.listStores().stores };
     },

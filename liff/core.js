@@ -486,12 +486,17 @@ function splitChunks_(s, n) {
 }
 
 /** 整理收款方式（名稱、備註、LINE Pay 轉帳按鈕），不含圖片資料 */
+/** 多行文字（收款備註、店家注意事項）：保留換行，每行去掉多餘空白，刪掉空行 */
+function cleanNotes_(s, max) {
+  return String(s === null || s === undefined ? '' : s).replace(/\r/g, '').split('\n').map(function (x) { return x.replace(/[ \t]+/g, ' ').trim(); })
+    .filter(function (x) { return x; }).join('\n').slice(0, max || 300);
+}
+
 function cleanPayInput_(req) {
   var label = cleanText_(req && req.label, 20);
   if (!label) throw new Error('請填收款方式的名稱，例如「LINE Pay」');
   // 備註保留換行（銀行帳號常常分行寫）
-  var note = String((req && req.note) || '').replace(/\r/g, '').split('\n').map(function (x) { return x.replace(/[ \t]+/g, ' ').trim(); })
-    .filter(function (x) { return x; }).join('\n').slice(0, 300);
+  var note = cleanNotes_(req && req.note, 300);
   var out = { label: label, note: note };
   // LINE Pay 轉帳按鈕：舊版網頁不會送這兩個欄位，沒送就不放，存檔時保留原本的設定
   if (req && req.linePay !== undefined) {
@@ -768,13 +773,14 @@ function parseGeminiJson_(text) {
   return {
     store: cleanText_(data.store, 40),
     phone: cleanText_(data.phone, 30),
+    notes: cleanNotes_(data.notes, 300),
     items: normalizeItems_(data.items)
   };
 }
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
-    cleanText_: cleanText_, toPrice_: toPrice_, parseOptionsText_: parseOptionsText_, optionsToText_: optionsToText_,
+    cleanText_: cleanText_, cleanNotes_: cleanNotes_, toPrice_: toPrice_, parseOptionsText_: parseOptionsText_, optionsToText_: optionsToText_,
     normalizeItems_: normalizeItems_, sanitizeLines_: sanitizeLines_, computeSummary_: computeSummary_,
     buildCallText_: buildCallText_, buildStatsText_: buildStatsText_, parseCutoff_: parseCutoff_,
     formatTime_: formatTime_, formatDate_: formatDate_, toLocalInput_: toLocalInput_, menuIsOpen_: menuIsOpen_,

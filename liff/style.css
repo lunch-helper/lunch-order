@@ -293,3 +293,11 @@ pre.calltext{white-space:pre-wrap;background:var(--muted);border:1px solid var(-
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
 }
+
+/* 店家注意事項（點餐頁店家卡，可展開） */
+.storenotes{margin-top:10px;border-radius:var(--r-md);background:var(--warn-soft);border:1px solid #FDE68A}
+.storenotes summary{display:flex;align-items:center;gap:6px;min-height:44px;padding:0 12px;font-size:14px;font-weight:700;color:var(--warn);cursor:pointer;list-style:none}
+.storenotes summary::-webkit-details-marker{display:none}
+.storenotes summary .ic:last-child{margin-left:auto;transition:transform .15s}
+.storenotes[open] summary .ic:last-child{transform:rotate(180deg)}
+.storenotes .body{padding:0 12px 12px;font-size:14px;line-height:1.6;color:var(--text);white-space:pre-line}

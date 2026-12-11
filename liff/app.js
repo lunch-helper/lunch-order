@@ -430,8 +430,65 @@
     document.querySelectorAll('#tabs button').forEach(function (b) { b.classList.toggle('active', b.dataset.tab === S.tab); });
     var old = document.getElementById('bottombar');
     if (old) old.remove();
-    if (S.tab === 'admin') return renderAdmin();
-    renderOrder();
+    if (S.tab === 'admin') renderAdmin(); else renderOrder();
+    playViewFx_();
+  }
+
+  /* ---------- 特效（全部只在事件發生的那一次加 class，一般重畫不會重播） ---------- */
+  var lastViewKey_ = '', seenMenus_ = {};
+  function playViewFx_() {
+    var key = S.tab === 'admin' ? 'admin:' + S.adminView : 'order:' + (S.menu ? S.menu.menuId : '');
+    if (key !== lastViewKey_) {
+      var first = !lastViewKey_;
+      lastViewKey_ = key;
+      if (!first) animOnce_($app, 'viewin');
+      // 每份菜單第一次出現時，品項依序浮現
+      if (S.tab !== 'admin' && S.menu && !seenMenus_[S.menu.menuId]) {
+        seenMenus_[S.menu.menuId] = 1;
+        Array.prototype.slice.call($app.querySelectorAll('.item'), 0, 12).forEach(function (el, i) {
+          el.style.animationDelay = (i * 20) + 'ms'; animOnce_(el, 'risein');
+        });
+      }
+    }
+    if (S.fx && S.fx.added && S.tab !== 'admin') {
+      var btn = $app.querySelector('.addbtn[data-id="' + S.fx.added + '"]');
+      if (btn) { animOnce_(btn, 'pop'); var bd = btn.querySelector('.badge'); if (bd) animOnce_(bd, 'bump'); }
+      var sum = document.querySelector('#bottombar .sum b');
+      if (sum) animOnce_(sum, 'bump');
+    }
+    S.fx = null;
+  }
+  /** 讀取中的骨架畫面（會閃光的灰色框），kind：list = 列表、stats = 統計格子＋列表 */
+  function skeletonHtml_(kind, n) {
+    var row = '<div class="sk-row"><span class="sk sk-av"></span><span class="sk-col"><span class="sk sk-line w60"></span><span class="sk sk-line w40"></span></span><span class="sk sk-btn"></span></div>';
+    var h = '<div class="skeleton" aria-busy="true" aria-label="讀取中">';
+    if (kind === 'stats') h += '<div class="grid3" style="margin-bottom:12px">' + new Array(7).join('<span class="sk sk-stat"></span>') + '</div>';
+    for (var i = 0; i < (n || 3); i++) h += row;
+    return h + '</div>';
+  }
+  function animOnce_(el, cls) {
+    el.classList.remove(cls); void el.offsetWidth; el.classList.add(cls);
+    el.addEventListener('animationend', function h(e) { if (e.target !== el) return; el.classList.remove(cls); el.style.animationDelay = ''; el.removeEventListener('animationend', h); });
+  }
+  function vibrate_(ms) { try { if (navigator.vibrate) navigator.vibrate(ms); } catch (e) {} }
+  /** 成功時的慶祝：ok = 綠色打勾，confetti = 彩色紙花。覆蓋層不擋操作，自己移除 */
+  function celebrate_(kind) {
+    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    var fx = document.createElement('div');
+    fx.className = 'fxlayer ' + kind;
+    if (kind === 'confetti') {
+      var colors = ['#EA580C', '#F59E0B', '#16A34A', '#2563EB', '#DB2777', '#FACC15'], h = '';
+      for (var i = 0; i < 24; i++) {
+        h += '<i style="--x:' + Math.round(Math.random() * 100) + 'vw;--dx:' + Math.round(Math.random() * 120 - 60) + 'px;--r:' + Math.round(Math.random() * 720 - 360) + 'deg;' +
+          '--d:' + Math.round(Math.random() * 300) + 'ms;--c:' + colors[i % colors.length] + '"></i>';
+      }
+      fx.innerHTML = h;
+    } else {
+      fx.innerHTML = '<svg viewBox="0 0 80 80" aria-hidden="true"><circle cx="40" cy="40" r="34"/><path d="M25 41 l10 10 l20 -22"/></svg>';
+    }
+    document.body.appendChild(fx);
+    vibrate_(kind === 'confetti' ? [10, 40, 10] : 15);
+    setTimeout(function () { fx.remove(); }, 1500);
   }
 
   function statusChip(m) {
@@ -644,6 +701,7 @@
     if (ex) ex.qty = Math.min(50, ex.qty + pick.qty);
     else S.cart.push(nl);
     S.dirty = true; saveDraft();
+    S.fx = { added: pick.it.id }; vibrate_(10);
     closeSheet(); render();
     toast('已加入，記得按「' + (S.myOrder ? '更新訂單' : '送出訂單') + '」');
   }
@@ -770,6 +828,7 @@
     api('claimPaid', { menuId: S.menu.menuId, claimed: claimed }).then(function (r) {
       S.payBusy = false; S.myOrder = r.myOrder; syncMenuEntry_();
       refreshPayUi();
+      if (claimed) celebrate_('ok');
       toast(claimed ? '已通知管理員，等他確認收款' : '已取消');
     }).catch(function (e) { S.payBusy = false; refreshPayUi(); toast(e.message, 4000); });
   }
@@ -797,7 +856,7 @@
   /* ----- 我的點餐紀錄 ----- */
   function historyHtml_(r) {
     var h = '<div class="sheet"><button class="close" data-act="closeSheet" aria-label="關閉">' + icon('x') + '</button><h3>我的點餐紀錄</h3>';
-    if (!r) return h + '<div class="empty"><span class="spinner"></span><div style="margin-top:8px">讀取中…</div></div></div>';
+    if (!r) return h + skeletonHtml_('stats', 3) + '</div>';
     h += '<div class="grid3" style="margin:4px 0 14px">' +
       '<div class="stat"><b>' + r.month.count + '</b><span>' + esc(r.month.label) + '點了幾次</span></div>' +
       '<div class="stat"><b>' + money(r.month.amount) + '</b><span>' + esc(r.month.label) + '花了</span></div>' +
@@ -859,7 +918,7 @@
       S.cart = r.myOrder ? r.myOrder.lines.map(cartLine) : [];
       S.dirty = false; saveDraft();
       closeSheet(); render();
-      if (r.myOrder) { loadPayMethods(); openCart(); }
+      if (r.myOrder) { loadPayMethods(); openCart(); celebrate_('ok'); }
       var rb = r.myOrder ? payBalance_(r.myOrder) : null;
       toast(!orderHasLines_(r.myOrder) ? '已清空訂單' : (rb.refund ? '✅ 已送出！多付的 ' + money(rb.refund) + ' 請找管理員退款' :
         (rb.paidAmount && rb.due ? '✅ 已送出！只要補差額 ' + money(rb.due) : '✅ 已送出！付款後記得按「我付了」')), 4000);
@@ -1116,8 +1175,8 @@
       (S.menus.length ? '' : '<option>（還沒有菜單）</option>') +
       S.menus.map(function (m) {
         return '<option value="' + esc(m.menuId) + '"' + (m.menuId === S.sumMenuId ? ' selected' : '') + '>' + esc(m.cutoffText + ' ' + m.store + (m.open ? '（開放中）' : '')) + '</option>';
-      }).join('') + '</select><button class="btn sm" data-act="refresh">' + icon('refresh') + '重新整理</button></div></div>';
-    if (S.sumLoading && !S.sum) return h + '<div class="loading"><div class="spinner"></div>統計中…</div>';
+      }).join('') + '</select><button class="btn sm" data-act="refresh"' + (S.sumRefreshing ? ' disabled' : '') + '>' + (S.sumRefreshing ? '<span class="spinner inline"></span> 更新中…' : icon('refresh') + '重新整理') + '</button></div></div>';
+    if (S.sumLoading && !S.sum) return h + '<div class="card">' + skeletonHtml_('stats', 3) + '</div>';
     var r = S.sum;
     if (!r || !r.menu) return h + '<div class="empty">還沒有資料</div>';
     var m = r.menu, s = r.summary;
@@ -1380,7 +1439,7 @@
     S.publishing = true; render();
     api('publishMenu', { store: d.store, phone: d.phone, note: d.note, storeNotes: d.storeNotes || '', cutoff: d.cutoff, items: clean, pushGroupId: d.pushGroupId }).then(function (r) {
       S.publishing = false;
-      S.published = r.menu; S.publishedPush = r.push;
+      S.published = r.menu; S.publishedPush = r.push; celebrate_('confetti');
       S.publishedStore = { store: cleanText_(d.store, 40), phone: cleanText_(d.phone, 30), notes: cleanNotes_(d.storeNotes, 300), items: clean };
       S.savedStoreMsg = '';
       S.sumMenuId = r.menu.menuId; S.sumPicked = true;
@@ -1500,7 +1559,7 @@
     var h = '<div class="card"><div class="row between"><h2 style="margin:0">' + icon('wallet') + '收款方式（' + (S.payMethods ? S.payMethods.length : 0) + '）</h2>' +
       '<button class="btn primary sm" data-act="payNew">' + icon('plus') + '新增</button></div>' +
       '<p class="muted small">同事送出訂單後，會看到這裡設定的收款碼和「我付了」按鈕。圖片和備註會一直保留，每天不用重新設定。</p>';
-    if (S.payMethods === null) h += '<div class="loading"><div class="spinner"></div>載入中…</div>';
+    if (S.payMethods === null) h += skeletonHtml_('list', 2);
     else if (!S.payMethods.length) h += '<div class="empty"><div class="big">' + icon('card', 'xl') + '</div>還沒有收款方式<br><span class="small">新增 LINE Pay、街口或銀行轉帳的 QR code。</span></div>';
     else S.payMethods.forEach(function (m) {
       h += '<div class="store-row">' + (m.image ? '<img class="paythumb" src="' + esc(m.image) + '" alt="">' : '<div class="paythumb none">' + (m.hasImage ? '<span class="spinner inline"></span>' : icon('bank', 'lg')) + '</div>') +

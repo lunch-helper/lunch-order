@@ -23,7 +23,7 @@
   <button data-act="tab" data-tab="order" class="active">點餐</button>
   <button data-act="tab" data-tab="admin">管理</button>
 </nav>
-<main id="app"><div class="loading"><div class="spinner"></div>載入中…</div></main>
+<main id="app"><div class="skeleton" aria-busy="true" aria-label="讀取中"><div class="card"><span class="sk sk-line w40"></span><span class="sk sk-title"></span><span class="sk sk-line w60"></span></div><div class="sk-item"><span class="sk-col"><span class="sk sk-line w60"></span><span class="sk sk-line w40"></span></span><span class="sk sk-btn"></span></div><div class="sk-item"><span class="sk-col"><span class="sk sk-line w60"></span><span class="sk sk-line w40"></span></span><span class="sk sk-btn"></span></div><div class="sk-item"><span class="sk-col"><span class="sk sk-line w60"></span><span class="sk sk-line w40"></span></span><span class="sk sk-btn"></span></div></div></main>
 <div id="sheet" class="sheet-wrap hidden"></div>
 <!-- 照片選擇欄位放在不會被重新繪製的地方：iPhone 開相機期間如果 #app 被重畫，欄位被換掉就收不到照片 -->
 <input type="file" accept="image/*" id="photoInput" class="filepersist" tabindex="-1">

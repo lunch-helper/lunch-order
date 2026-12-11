@@ -8,7 +8,7 @@
   var $sheet = document.getElementById('sheet');
 
 
-  var APP_BUILD = '20261212-notes';
+  var APP_BUILD = '20261212-motion';
   var pickerPending_ = false;
 
   /* ---------------- 除錯紀錄（給 iPhone 拍照問題用） ---------------- */
@@ -503,7 +503,8 @@
       bar.id = 'bottombar'; bar.className = 'bottombar';
       bar.innerHTML = '<div class="inner"><div class="sum"><div class="muted small">我的訂單 ' + t.qty + ' 份</div><b>' + money(t.amount) + '</b></div>' +
         '<button class="btn" data-act="cart">查看</button>' +
-        (m.open ? '<button class="btn primary" data-act="submit"' + (S.dirty && !S.saving ? '' : ' disabled') + '>' + (S.saving ? '<span class="spinner inline"></span> 送出中…' : icon('send') + (orderHasLines_(S.myOrder) ? '更新訂單' : '送出訂單')) + '</button>' : '') +
+        (m.open ? '<button class="btn primary' + (!S.dirty && !S.saving && orderHasLines_(S.myOrder) ? ' done' : '') + '" data-act="submit"' + (S.dirty && !S.saving ? '' : ' disabled') + '>' +
+          (S.saving ? '<span class="spinner inline"></span> 送出中…' : (!S.dirty && orderHasLines_(S.myOrder) ? icon('check') + '已送出' : icon('send') + (orderHasLines_(S.myOrder) ? '更新訂單' : '送出訂單'))) + '</button>' : '') +
         '</div>';
       document.body.appendChild(bar);
     }
@@ -774,6 +775,25 @@
   }
 
   /* ----- 我的訂單 ----- */
+  /*
+   * 要等後端回應的按鈕：剛點到的那顆轉圈、暫時不能按，等回應後恢復（畫面重畫的話就直接換掉了）。
+   * 也避免慢的時候被連按好幾次。
+   */
+  var lastTapped_ = null;
+  function busy_(promise) {
+    var el = lastTapped_;
+    if (el && el.tagName === 'BUTTON' && document.body.contains(el) && !el.classList.contains('busy')) {
+      var html = el.innerHTML, w = el.offsetWidth;
+      el.classList.add('busy'); el.disabled = true; el.style.minWidth = w + 'px';
+      el.innerHTML = '<span class="spinner inline"></span>';
+      var done = function () { if (document.body.contains(el)) { el.classList.remove('busy'); el.disabled = false; el.style.minWidth = ''; el.innerHTML = html; } };
+      promise.then(done, done);
+    }
+    return promise;
+  }
+  // iPhone 的瀏覽器要有 touchstart 監聽，按下時的 :active 樣式（縮一下、變深）才會出現
+  document.addEventListener('touchstart', function () {}, { passive: true });
+
   /* ----- 我的點餐紀錄 ----- */
   function historyHtml_(r) {
     var h = '<div class="sheet"><button class="close" data-act="closeSheet" aria-label="關閉">' + icon('x') + '</button><h3>我的點餐紀錄</h3>';
@@ -849,7 +869,7 @@
   }
   function cancelOrder() {
     if (!confirm('確定要取消你的整筆訂單嗎？')) return;
-    api('cancelOrder', { menuId: S.menu.menuId }).then(function (r) {
+    busy_(api('cancelOrder', { menuId: S.menu.menuId })).then(function (r) {
       // 已經付過錢的話，後端會留一筆待退款的紀錄（舊版後端回 null）
       S.myOrder = (r && r.myOrder) || null; syncMenuEntry_(); S.cart = []; S.dirty = false; saveDraft();
       closeSheet(); render();
@@ -892,9 +912,18 @@
     return api('listMenus').then(function (r) {
       S.menus = r.menus || [];
       pickSumMenu_(true);
-      if (S.adminView === 'summary') loadSummary();
+      if (S.adminView === 'summary') return loadSummary();
       else if (S.tab === 'admin') render();
-    }).catch(function (e) { toast(e.message, 4000); });
+    }).catch(function (e) { toast(e.message, 4000); return false; });
+  }
+  /** 統計頁的「重新整理」：按鈕轉圈、統計內容保留，讀完提示 */
+  function refreshSummary() {
+    if (S.sumRefreshing) return;
+    S.sumRefreshing = true; render();
+    loadMenus().then(function (ok) {
+      S.sumRefreshing = false; render();
+      if (ok !== false) toast('已更新');
+    });
   }
   /**
    * 統計頁要看哪一份菜單：自己在下拉選單選過的照選；沒選過就優先開放中的，
@@ -913,11 +942,11 @@
     if (!noLoad && S.tab === 'admin' && S.adminView === 'summary') loadSummary();
   }
   function loadSummary() {
-    if (!S.sumMenuId) { render(); return; }
+    if (!S.sumMenuId) { render(); return Promise.resolve(); }
     S.sumLoading = true; render();
-    api('getSummary', { menuId: S.sumMenuId }).then(function (r) {
+    return api('getSummary', { menuId: S.sumMenuId }).then(function (r) {
       S.sumLoading = false; S.sum = r; render();
-    }).catch(function (e) { S.sumLoading = false; render(); toast(e.message, 4000); });
+    }).catch(function (e) { S.sumLoading = false; render(); toast(e.message, 4000); return false; });
   }
 
   function renderAdmin() {
@@ -1100,9 +1129,9 @@
       '<div class="stat"><b>' + money(s.grandTotal) + '</b><span>總金額</span></div>' +
       '<div class="stat st-ok"><b>' + money(s.confirmedTotal) + '</b><span>已確認收款（' + s.paidCount + ' 人）</span></div>' +
       '<div class="stat st-warn"><b>' + money(s.claimedTotal) + '</b><span>自稱已付（' + s.claimedCount + ' 人）</span></div>' +
-      '<div class="stat st-none"><b>' + money(s.noneTotal) + '</b><span>未付（' + s.noneCount + ' 人）</span></div></div>' +
-      '<div class="muted small" style="margin:-4px 0 10px">還沒確認收到的總額：<b>' + money(s.unpaidTotal) + '</b>' +
-      (s.refundCount ? '<br>要退款：<b>' + money(s.refundTotal) + '</b>（' + s.refundCount + ' 人，多付或取消訂單）' : '') + '</div>' +
+      '<div class="stat st-none"><b>' + money(s.noneTotal) + '</b><span>未付（' + s.noneCount + ' 人）</span></div>' +
+      (s.refundCount ? '<div class="stat st-refund">' + icon('undo') + '<b>' + money(s.refundTotal) + '</b><span>待退款（' + s.refundCount + ' 人，多付或取消訂單）</span></div>' : '') + '</div>' +
+      '<div class="muted small" style="margin:-4px 0 10px">還沒確認收到的總額：<b>' + money(s.unpaidTotal) + '</b></div>' +
       (m.open
         ? '<button class="btn danger block" data-act="closeMenu">' + icon('lock') + '現在結單（停止點餐）</button>'
         : '<button class="btn block" data-act="reopen">' + icon('undo') + '重新開放點餐</button>') +
@@ -1377,13 +1406,13 @@
 
   function closeMenu() {
     if (!confirm('確定現在結單？結單後大家就不能再點或修改。')) return;
-    api('closeMenu', { menuId: S.sumMenuId }).then(function () { toast('已結單'); refreshAfterStatus(); }).catch(function (e) { toast(e.message, 4000); });
+    busy_(api('closeMenu', { menuId: S.sumMenuId })).then(function () { toast('已結單'); refreshAfterStatus(); }).catch(function (e) { toast(e.message, 4000); });
   }
   function reopen() {
     var def = toLocalInput_(Date.now() + 30 * 60000).replace('T', ' ');
     var v = prompt('新的截止時間（格式：' + def + '）', def);
     if (!v) return;
-    api('reopenMenu', { menuId: S.sumMenuId, cutoff: v.trim() }).then(function () { toast('已重新開放'); refreshAfterStatus(); }).catch(function (e) { toast(e.message, 4000); });
+    busy_(api('reopenMenu', { menuId: S.sumMenuId, cutoff: v.trim() })).then(function () { toast('已重新開放'); refreshAfterStatus(); }).catch(function (e) { toast(e.message, 4000); });
   }
   function refreshAfterStatus() {
     loadMenus();
@@ -1398,7 +1427,7 @@
     }
     if (!g) return;
     if (!confirm('推播會用掉免費額度（群組有幾個人就算幾則），確定推播到「' + g.name + '」？')) return;
-    api('pushMenu', { menuId: S.sumMenuId, groupId: g.groupId }).then(function (r) {
+    busy_(api('pushMenu', { menuId: S.sumMenuId, groupId: g.groupId })).then(function (r) {
       toast(r.push && r.push.ok ? '已推播' : (r.push && r.push.error) || '推播失敗', 4000);
     }).catch(function (e) { toast(e.message, 4000); });
   }
@@ -1516,7 +1545,7 @@
     var e = S.payEdit;
     if (!e || !e.payId) return;
     if (!confirm('確定刪除「' + e.label + '」？')) return;
-    api('deletePayMethod', { payId: e.payId }).then(function (r) {
+    busy_(api('deletePayMethod', { payId: e.payId })).then(function (r) {
       setPayMethods_(r.methods); S.payEdit = null; render(); toast('已刪除');
     }).catch(function (err) { toast(err.message, 4000); });
   }
@@ -1721,7 +1750,7 @@
     var items = itemsFromDraft_(e.items);
     if (!cleanText_(e.name)) return toast('請填店名');
     if (!items.length) return toast('請至少輸入一個品項');
-    api('saveStore', { storeId: e.storeId || undefined, name: e.name, phone: e.phone, notes: e.notes || '', items: items }).then(function (r) {
+    busy_(api('saveStore', { storeId: e.storeId || undefined, name: e.name, phone: e.phone, notes: e.notes || '', items: items })).then(function (r) {
       S.storeEdit = null; saveStoreEdit();
       toast(r.created ? '已新增常用店家「' + r.store.name + '」' : '已更新「' + r.store.name + '」');
       if (r.stores) { S.stores = r.stores; render(); } else loadStores();
@@ -1732,7 +1761,7 @@
     var e = S.storeEdit;
     if (!e || !e.storeId) return;
     if (!confirm('確定刪除常用店家「' + e.name + '」？\n（已經發布過的菜單和訂單不受影響）')) return;
-    api('deleteStore', { storeId: e.storeId }).then(function () {
+    busy_(api('deleteStore', { storeId: e.storeId })).then(function () {
       S.storeEdit = null; saveStoreEdit(); toast('已刪除'); loadStores();
     }).catch(function (err) { toast(err.message, 4000); });
   }
@@ -1771,6 +1800,7 @@
       if (ev.target === $sheet) closeSheet();
       return;
     }
+    lastTapped_ = el;
     if (el.tagName === 'A' && el.getAttribute('href') === '#') ev.preventDefault();
     var act = el.dataset.act;
     if (el.tagName === 'A') ev.preventDefault();
@@ -1866,7 +1896,7 @@
       case 'share': share(); break;
       case 'copyLink': copyText(liffUrl(S.published && S.published.menuId)); break;
       case 'copyCall': copyText(S.sum.callText); break;
-      case 'refresh': loadMenus(); break;
+      case 'refresh': refreshSummary(); break;
       case 'closeMenu': closeMenu(); break;
       case 'reopen': reopen(); break;
       case 'pushAgain': pushAgain(); break;

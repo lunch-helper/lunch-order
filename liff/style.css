@@ -306,3 +306,22 @@ pre.calltext{white-space:pre-wrap;background:var(--muted);border:1px solid var(-
 .histbtn{margin-top:24px}
 .histbtn + .myid{margin-top:12px}
 .person2.hist .small{margin-top:2px}
+
+/* ---------- 按下回饋（iPhone 靠 app.js 的 touchstart 監聽才會觸發 :active） ---------- */
+.opt,.tabs button,.seg button,.mtab,.sheet .close,.fold .foldhead,.dropzone,.phonebtn,.storenotes summary,.item,.iconbtn{transition:transform .12s var(--ease),background .15s,border-color .15s,color .15s}
+.opt:active,.seg button:active,.phonebtn:active{transform:scale(.95)}
+.tabs button:active,.mtab:active,.fold .foldhead:active,.dropzone:active,.storenotes summary:active{transform:scale(.98)}
+.sheet .close:active,.iconbtn:active{transform:scale(.9)}
+.item:active{border-color:#FDBA74}
+.btn.busy{pointer-events:none}
+.btn.busy .spinner.inline{border-color:currentColor;border-top-color:transparent;opacity:.8}
+
+/* 底部列：已送出、沒有新改動 */
+.bottombar .btn.primary:disabled{border-color:transparent}
+.bottombar .btn.primary.done{color:#86EFAC}
+
+/* 統計頁：待退款 */
+.stat.st-refund{grid-column:1/-1;display:flex;align-items:center;gap:10px;text-align:left;background:var(--warn-soft);border:1.5px solid #F59E0B;padding:10px 14px}
+.stat.st-refund .ic{color:var(--warn);flex:none}
+.stat.st-refund b{color:var(--warn);font-size:22px}
+.stat.st-refund span{margin:0;color:#92400E;font-weight:600}

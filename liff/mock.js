@@ -35,7 +35,7 @@
     { name: '蘆薈', price: 10, category: '加料', isAddon: true },
     { name: '嫩仙草', price: 10, category: '加料', isAddon: true }
   ]);
-  var me = { userId: 'Umock000000000000000000000000me', name: '柏全', picture: '' };
+  var me = { userId: 'Umock000000000000000000000000me', name: '柏全', picture: '', realName: '' };
   var state = {
     menus: [{
       menuId: 'mdemo', createdAt: now - 3600e3, store: '好味便當', phone: '02-2345-6789',
@@ -128,9 +128,17 @@
       // 跟後端一樣：已確認收到的錢保留（加點補差額）；付過錢的人取消，留一筆 $0 的訂單等退款
       var pay = carryPayment_(old, r.amount);
       state.orders = state.orders.filter(function (o) { return !(o.menuId === m.menuId && o.userId === me.userId); });
-      if (r.lines.length || pay.paidAmount) state.orders.push({ menuId: m.menuId, userId: me.userId, name: me.name, lines: r.lines, amount: r.amount,
+      if (d.realName) me.realName = cleanText_(d.realName, 20);
+      if (r.lines.length || pay.paidAmount) state.orders.push({ menuId: m.menuId, userId: me.userId, name: me.realName ? me.realName + '（' + me.name + '）' : me.name, lines: r.lines, amount: r.amount,
         paid: pay.paid, claimedAt: pay.claimedAt, confirmedAt: pay.confirmedAt, paidAmount: pay.paidAmount || '', updatedAt: Date.now() });
       return { myOrder: mine(m) };
+    },
+    setRealName: function (d) {
+      var rn = cleanText_(d.realName, 20);
+      if (!rn) throw new Error('請填本名');
+      me.realName = rn;
+      state.orders.forEach(function (o) { if (o.userId === me.userId) o.name = rn + '（柏全）'; });
+      return { realName: rn };
     },
     cancelOrder: function (d) { return handlers.saveOrder({ menuId: d.menuId, lines: [] }); },
     // 我的點餐紀錄：這個分頁裡點的，加上幾筆假的舊紀錄

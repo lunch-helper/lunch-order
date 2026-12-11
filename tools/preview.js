@@ -107,7 +107,12 @@ const server = http.createServer((req, res) => {
 
   await click('[data-act=cart]'); await sleep(200);
   check('我的訂單顯示特選牛雙寶（手工麵疙瘩）', (await text('.sheet')).includes('特選牛雙寶（手工麵疙瘩）'));
-  await click('.sheet [data-act=submit]'); await sleep(600);
+  await click('.sheet [data-act=submit]'); await sleep(400);
+  // 第一次點餐要填本名
+  check('第一次送出先問本名', await evalJs(`!!document.getElementById('realNameInput')`));
+  await shot('11b-real-name.png', true);
+  await evalJs(`document.getElementById('realNameInput').value = '王柏全'`);
+  await click('.sheet [data-act=saveRealName]'); await sleep(600);
   // 送出後自動打開「我的訂單」，裡面有金額、收款碼、「我付了」
   check('送出後顯示付款卡：你要付 $233', (await text('.sheet .paycard .owe')) === '你要付 $233');
   check('付款卡列出 2 種收款方式（含 QR 圖片）', (await evalJs(`document.querySelectorAll('.sheet .paym').length`)) === 2 && (await evalJs(`document.querySelectorAll('.sheet .paym img.payqr').length`)) === 1);

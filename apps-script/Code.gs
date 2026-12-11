@@ -340,6 +340,7 @@ function handleApi_(req) {
       case 'bootstrap': return apiBootstrap_(user, admin, req);
       case 'saveOrder': return apiSaveOrder_(user, req);
       case 'cancelOrder': return apiCancelOrder_(user, req);
+      case 'setRealName': return apiSetRealName_(user, req);
       case 'myHistory': return apiMyHistory_(user);
       // 收款資訊（銀行帳號、QR code）只給管理員和有點餐的人
       case 'getPayInfo': return canSeePay_(user, admin, req) ? apiGetPayInfo_(req) : { ok: true, methods: [] };
@@ -388,7 +389,7 @@ function apiGetMenu_(user, admin, req) {
     return { menu: publicMenu_(m, now), myOrder: o ? myOrderView_(o) : null };
   });
   return {
-    ok: true, user: user, isAdmin: admin, now: now, menus: list,
+    ok: true, user: withRealName_(user), isAdmin: admin, now: now, menus: list,
     menu: list[0] ? list[0].menu : null, myOrder: list[0] ? list[0].myOrder : null
   };
 }
@@ -425,6 +426,9 @@ function apiSaveOrder_(user, req) {
     if (!m) throw new Error('目前沒有開放點餐的菜單');
     if (!menuIsOpen_(m, now)) throw new Error('已經截止囉，不能再修改。請直接找管理員。');
     var result = sanitizeLines_(req.lines, m.items);
+    // 第一次點餐時網頁會一起送本名，順便記下來
+    if (req.realName !== undefined && cleanText_(req.realName, 20)) saveRealName_(user, req.realName);
+    var shownName = orderName_(user);
     var sh = sheet_(SHEET_ORDERS, ORDER_HEADERS);
     var existing = ordersFor_(m.menuId).filter(function (o) { return o.userId === user.userId; })[0];
     // 已確認收到的錢保留：加點只要補差額，改少或取消就是管理員要退錢
@@ -434,12 +438,69 @@ function apiSaveOrder_(user, req) {
       return { ok: true, myOrder: null };
     }
     // 取消訂單但已經付過錢：留下一筆 $0 的訂單，等管理員退款後按「已退款」才刪掉
-    var row = [m.menuId, user.userId, user.name, JSON.stringify(result.lines), result.amount, now,
+    var row = [m.menuId, user.userId, shownName, JSON.stringify(result.lines), result.amount, now,
       pay.paid, pay.claimedAt || '', pay.confirmedAt || '', pay.paidAmount || ''];
     if (existing) sh.getRange(existing._row, 1, 1, row.length).setValues([row]);
     else sh.appendRow(row);
     return { ok: true, myOrder: myOrderView_({ lines: result.lines, amount: result.amount, updatedAt: now, paid: pay.paid,
       claimedAt: pay.claimedAt, confirmedAt: pay.confirmedAt, paidAmount: pay.paidAmount || '' }) };
+  });
+}
+
+/* ---------- 本名（Members 工作表）：讓管理員認得出是誰，統計頁顯示「本名（LINE 名稱）」 ---------- */
+var SHEET_MEMBERS = 'Members';
+var MEMBER_HEADERS = ['userId', 'realName', 'lineName', 'updatedAt'];
+var MEMBERS_KEY_ = 'members_v1';
+function membersMap_(fresh) {
+  var key = verKey_(MEMBERS_KEY_);
+  if (!fresh) { var hit = cacheGetJson_(key); if (hit) return hit; }
+  var map = {};
+  readRows_(SHEET_MEMBERS, MEMBER_HEADERS).forEach(function (r) {
+    if (r.userId) map[String(r.userId)] = { realName: String(r.realName || ''), _row: r._row };
+  });
+  cachePutJson_(key, map, 600);
+  return map;
+}
+function realNameOf_(userId) {
+  var m = membersMap_()[userId];
+  return m ? m.realName : '';
+}
+function withRealName_(user) {
+  var u = {};
+  for (var k in user) u[k] = user[k];
+  u.realName = realNameOf_(user.userId);
+  return u;
+}
+/** 訂單上的名字：有本名就是「本名（LINE 名稱）」，本名和 LINE 名稱一樣就只寫一次 */
+function orderName_(user) {
+  var rn = realNameOf_(user.userId);
+  if (!rn) return user.name;
+  return sameName_(rn, user.name) ? rn : rn + '（' + user.name + '）';
+}
+function saveRealName_(user, name) {
+  var rn = cleanText_(name, 20);
+  if (!rn) throw new Error('請填本名');
+  var map = membersMap_(true);
+  var sh = sheet_(SHEET_MEMBERS, MEMBER_HEADERS);
+  var row = [user.userId, rn, user.name, Date.now()];
+  if (map[user.userId]) sh.getRange(map[user.userId]._row, 1, 1, row.length).setValues([row]);
+  else sh.appendRow(row);
+  dropCache_(MEMBERS_KEY_);
+  return rn;
+}
+/** 改本名：也把還開著的菜單裡自己的訂單名字一起改掉 */
+function apiSetRealName_(user, req) {
+  return withLock_(function () {
+    var rn = saveRealName_(user, req.realName);
+    var shown = orderName_(user), now = Date.now();
+    var open = recentMenus_().filter(function (m) { return menuIsOpen_(m, now); }).map(function (m) { return m.menuId; });
+    if (open.length) {
+      var sh = sheet_(SHEET_ORDERS, ORDER_HEADERS);
+      ordersForMenus_(open).forEach(function (o) {
+        if (o.userId === user.userId && o.name !== shown) sh.getRange(o._row, 3).setValue(shown);
+      });
+    }
+    return { ok: true, realName: rn };
   });
 }
 

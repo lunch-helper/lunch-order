@@ -117,3 +117,29 @@ test('我的點餐紀錄：只看得到自己的、取消的不列、超過 60 �
 
   assert.deepStrictEqual(api('tokB', 'myHistory').orders.map(o => o.store), ['好味']);
 });
+
+test('本名：第一次點餐帶本名就記住，統計顯示「本名（LINE 名稱）」，之後不用再帶；改本名會更新開放中的訂單', () => {
+  const { api, gas } = setup();
+  assert.strictEqual(api('tokA', 'getMenu').user.realName, '', '還沒填是空字串（網頁靠這個決定要不要問）');
+  const m = api('tokAdmin', 'publishMenu', { store: '好味', cutoff: future(), items: [{ name: '雞腿飯', price: 110 }] }).menu;
+  let r = api('tokA', 'saveOrder', { menuId: m.menuId, lines: [{ itemId: 'i1', qty: 1 }], realName: '  王小美 ' });
+  assert.ok(r.ok, r.error);
+  assert.deepStrictEqual(gas.sheets.Members.data[0], ['userId', 'realName', 'lineName', 'updatedAt']);
+  assert.strictEqual(api('tokA', 'getMenu').user.realName, '王小美');
+  api('tokB', 'saveOrder', { menuId: m.menuId, lines: [{ itemId: 'i1', qty: 1 }] });
+  let names = api('tokAdmin', 'getSummary', { menuId: m.menuId }).summary.people.map(p => p.name).sort();
+  assert.deepStrictEqual(names, ['王小美（小美）', '阿明'], '沒填本名的照舊顯示 LINE 名稱');
+  // 之後再改訂單不用帶本名
+  api('tokA', 'saveOrder', { menuId: m.menuId, lines: [{ itemId: 'i1', qty: 2 }] });
+  assert.ok(api('tokAdmin', 'getSummary', { menuId: m.menuId }).summary.people.some(p => p.name === '王小美（小美）'));
+  // 改本名：開放中的訂單名字一起改
+  r = api('tokA', 'setRealName', { realName: '王美美' });
+  assert.strictEqual(r.realName, '王美美');
+  names = api('tokAdmin', 'getSummary', { menuId: m.menuId }).summary.people.map(p => p.name).sort();
+  assert.deepStrictEqual(names, ['王美美（小美）', '阿明']);
+  assert.strictEqual(gas.sheets.Members.data.length, 2, '同一個人只有一列');
+  assert.match(api('tokA', 'setRealName', { realName: '   ' }).error, /請填本名/);
+  // 本名跟 LINE 名稱一樣就只寫一次
+  api('tokB', 'setRealName', { realName: '阿明' });
+  assert.ok(api('tokAdmin', 'getSummary', { menuId: m.menuId }).summary.people.some(p => p.name === '阿明'));
+});

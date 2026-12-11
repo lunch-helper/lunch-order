@@ -8,7 +8,7 @@
   var $sheet = document.getElementById('sheet');
 
 
-  var APP_BUILD = '20261212-motion';
+  var APP_BUILD = '20261212-name';
   var pickerPending_ = false;
 
   /* ---------------- 除錯紀錄（給 iPhone 拍照問題用） ---------------- */
@@ -856,6 +856,10 @@
   /* ----- 我的點餐紀錄 ----- */
   function historyHtml_(r) {
     var h = '<div class="sheet"><button class="close" data-act="closeSheet" aria-label="關閉">' + icon('x') + '</button><h3>我的點餐紀錄</h3>';
+    if (S.user && S.user.realName !== undefined) {
+      h += '<div class="row between realname"><span class="muted small">我的本名：<b>' + esc(S.user.realName || '還沒填') + '</b></span>' +
+        '<button class="btn sm" data-act="editRealName">' + icon('note') + (S.user.realName ? '修改' : '填寫') + '</button></div>';
+    }
     if (!r) return h + skeletonHtml_('stats', 3) + '</div>';
     h += '<div class="grid3" style="margin:4px 0 14px">' +
       '<div class="stat"><b>' + r.month.count + '</b><span>' + esc(r.month.label) + '點了幾次</span></div>' +
@@ -874,6 +878,26 @@
     });
     return h + '<p class="muted small">只列最近 ' + r.days + ' 天。付款狀態以管理員確認為準。</p></div>';
   }
+  /** 填本名的視窗。from = 'submit'：填完接著送出訂單；'edit'：只改本名 */
+  function openRealName_(from) {
+    var cur = (S.user && S.user.realName) || '';
+    showSheet('<div class="sheet"><button class="close" data-act="closeSheet" aria-label="關閉">' + icon('x') + '</button>' +
+      '<h3>' + (from === 'submit' ? '第一次點餐，請輸入你的本名' : '我的本名') + '</h3>' +
+      '<p class="muted small">給管理員對帳、收錢用。統計頁會顯示成「本名（' + esc(S.user ? S.user.name : 'LINE 名稱') + '）」。只要填一次，之後在「我的點餐紀錄」可以修改。</p>' +
+      '<input class="txt" id="realNameInput" maxlength="20" autocomplete="name" placeholder="例如：王小明" value="' + esc(cur) + '">' +
+      '<div class="sheetfoot"><button class="btn primary block lg" data-act="saveRealName" data-from="' + from + '">' +
+      (from === 'submit' ? icon('send') + '送出訂單' : icon('save') + '儲存') + '</button></div></div>');
+    setTimeout(function () { var i = document.getElementById('realNameInput'); if (i) i.focus(); }, 300);
+  }
+  function saveRealName(from) {
+    var v = cleanText_((document.getElementById('realNameInput') || {}).value, 20);
+    if (!v) return toast('請輸入本名');
+    if (from === 'submit') { closeSheet(); return submit(v); }
+    busy_(api('setRealName', { realName: v })).then(function (r) {
+      S.user.realName = r.realName || v; toast('已更新本名'); openHistory();
+    }).catch(function (e) { toast(e.message, 4000); });
+  }
+
   function openHistory() {
     showSheet(historyHtml_(null));
     api('myHistory', {}).then(function (r) {
@@ -910,10 +934,16 @@
     showSheet(h);
   }
 
-  function submit() {
+  function submit(realName) {
     if (S.saving) return;
+    // 第一次點餐先問本名（舊版後端不會回 realName，就不問）
+    var needName = S.user && S.user.realName === '' && S.cart.length && !realName;
+    if (needName) return openRealName_('submit');
     S.saving = true; render();
-    api('saveOrder', { menuId: S.menu.menuId, lines: S.cart }).then(function (r) {
+    var body = { menuId: S.menu.menuId, lines: S.cart };
+    if (realName) body.realName = realName;
+    api('saveOrder', body).then(function (r) {
+      if (realName && S.user) S.user.realName = realName;
       S.saving = false; S.myOrder = r.myOrder; syncMenuEntry_();
       S.cart = r.myOrder ? r.myOrder.lines.map(cartLine) : [];
       S.dirty = false; saveDraft();
@@ -1865,6 +1895,8 @@
     if (el.tagName === 'A') ev.preventDefault();
     switch (act) {
       case 'history': openHistory(); break;
+      case 'editRealName': openRealName_('edit'); break;
+      case 'saveRealName': saveRealName(el.dataset.from); break;
       case 'myid': copyText(S.user.userId); toast('已複製：' + S.user.userId, 4000); break;
       case 'tab':
         S.tab = el.dataset.tab;

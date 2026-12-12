@@ -8,7 +8,7 @@
   var $sheet = document.getElementById('sheet');
 
 
-  var APP_BUILD = '20261212-group';
+  var APP_BUILD = '20261213-spring';
   var pickerPending_ = false;
 
   /* ---------------- 除錯紀錄（給 iPhone 拍照問題用） ---------------- */
@@ -498,9 +498,31 @@
     el.addEventListener('animationend', function h(e) { if (e.target !== el) return; el.classList.remove(cls); el.style.animationDelay = ''; el.removeEventListener('animationend', h); });
   }
   function vibrate_(ms) { try { if (navigator.vibrate) navigator.vibrate(ms); } catch (e) {} }
+  function reducedMotion_() { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); }
+  /** 金額從舊值滾到新值（約 0.3 秒） */
+  function rollMoney_(el, from, to) {
+    if (!el || from == null || from === to || reducedMotion_()) return;
+    var t0 = performance.now(), dur = 320;
+    el.textContent = money(from);
+    setTimeout(function () { if (el.isConnected) el.textContent = money(to); }, dur + 80);
+    requestAnimationFrame(function step(now) {
+      if (!el.isConnected) return;
+      var p = Math.min(1, Math.max(0, (now - t0) / dur));
+      p = 1 - Math.pow(1 - p, 3);
+      el.textContent = money(Math.round(from + (to - from) * p));
+      if (p < 1) requestAnimationFrame(step);
+    });
+  }
+  var rolled_ = {};
+  /** 同一份菜單的金額有變才滾，換菜單或第一次出現直接顯示 */
+  function rollAmount_(slot, el, amount) {
+    var key = S.menu ? S.menu.menuId : '', prev = rolled_[slot];
+    if (prev && prev.key === key) rollMoney_(el, prev.amount, amount);
+    rolled_[slot] = { key: key, amount: amount };
+  }
   /** 成功時的慶祝：ok = 綠色打勾，confetti = 彩色紙花。覆蓋層不擋操作，自己移除 */
   function celebrate_(kind) {
-    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    if (reducedMotion_()) return;
     var fx = document.createElement('div');
     fx.className = 'fxlayer ' + kind;
     if (kind === 'confetti') {
@@ -596,7 +618,8 @@
           (S.saving ? '<span class="spinner inline"></span> 送出中…' : (!S.dirty && orderHasLines_(S.myOrder) ? icon('check') + '已送出' : icon('send') + (orderHasLines_(S.myOrder) ? '更新訂單' : '送出訂單'))) + '</button>' : '') +
         '</div>';
       document.body.appendChild(bar);
-    }
+      rollAmount_('bar', bar.querySelector('.sum b'), t.amount);
+    } else rolled_.bar = null;
     if (params.get('demo') === 'cart' && !S._demoShown) { S._demoShown = true; openCart(); }
   }
 
@@ -689,7 +712,9 @@
    * 顯示底部視窗。視窗已經開著時（例如選規格、按 ＋／−）只換掉裡面的內容：
    * 保留原本的 .sheet 元素和捲動位置、不重播滑入動畫，畫面才不會閃一下、往下跳。
    */
+  function sheetOpen_() { return !$sheet.classList.contains('hidden') && !sheetCloseT_; }
   function showSheet(h) {
+    if (sheetCloseT_) finishClose_();
     var cur = !$sheet.classList.contains('hidden') && $sheet.querySelector(':scope > .sheet');
     var tmp = document.createElement('div');
     tmp.innerHTML = h;
@@ -711,7 +736,63 @@
     }
     $sheet.classList.remove('hidden');
   }
-  function closeSheet() { $sheet.classList.add('hidden'); $sheet.innerHTML = ''; pick = null; }
+  /** 關閉視窗：往下滑出、背景淡出（0.2 秒），期間不擋點擊；接著馬上開新視窗也沒問題 */
+  var sheetCloseT_ = 0;
+  function closeSheet() {
+    pick = null;
+    if ($sheet.classList.contains('hidden') || sheetCloseT_) return;
+    if (reducedMotion_() || !$sheet.querySelector(':scope > .sheet')) return finishClose_();
+    $sheet.classList.add('closing');
+    sheetCloseT_ = setTimeout(finishClose_, 200);
+  }
+  function finishClose_() {
+    clearTimeout(sheetCloseT_); sheetCloseT_ = 0;
+    $sheet.classList.remove('closing'); $sheet.classList.add('hidden');
+    $sheet.style.background = ''; $sheet.innerHTML = '';
+  }
+  /** 視窗往下拖可關閉：內容捲到最上面時往下拉，超過 1/3 或用力一甩就關，不然彈回去 */
+  (function sheetDrag_() {
+    var d = null;
+    function reset_() {
+      var s = d.s;
+      s.style.transition = 'transform .4s var(--spring-soft)';
+      s.style.transform = '';
+      $sheet.style.background = '';
+      s.addEventListener('transitionend', function () { s.style.transition = ''; }, { once: true });
+    }
+    $sheet.addEventListener('touchstart', function (e) {
+      d = null;
+      var s = e.target.closest && e.target.closest('.sheet');
+      if (!s || s.parentNode !== $sheet || e.touches.length !== 1 || sheetCloseT_) return;
+      if (e.target.closest('input,textarea,select')) return;
+      var p = e.touches[0];
+      d = { s: s, x0: p.clientX, y0: p.clientY, on: false, dy: 0, v: 0, ly: p.clientY, lt: performance.now() };
+    }, { passive: true });
+    $sheet.addEventListener('touchmove', function (e) {
+      if (!d) return;
+      var p = e.touches[0], dy = p.clientY - d.y0, dx = p.clientX - d.x0;
+      if (!d.on) {
+        if (d.s.scrollTop > 0 || dy <= 0 || Math.abs(dx) > dy) { if (Math.abs(dy) > 6 || Math.abs(dx) > 6) d = null; return; }
+        d.on = true; d.s.style.transition = 'none';
+      }
+      if (e.cancelable) e.preventDefault();
+      var now = performance.now();
+      d.v = (p.clientY - d.ly) / Math.max(1, now - d.lt); d.ly = p.clientY; d.lt = now;
+      d.dy = Math.max(0, dy);
+      d.s.style.transform = 'translateY(' + d.dy + 'px)';
+      $sheet.style.background = 'rgba(15,23,42,' + (0.45 * Math.max(0, 1 - d.dy / d.s.offsetHeight)).toFixed(3) + ')';
+    }, { passive: false });
+    function end_() {
+      if (!d) return;
+      if (d.on) {
+        if (d.dy > d.s.offsetHeight / 3 || (d.v > 0.5 && d.dy > 24)) { d.s.style.transition = ''; closeSheet(); }
+        else reset_();
+      }
+      d = null;
+    }
+    $sheet.addEventListener('touchend', end_);
+    $sheet.addEventListener('touchcancel', end_);
+  })();
 
   function lineKey_(l) {
     return l.itemId + '|' + (l.option || '') + '|' + (l.note || '') + '|' + (l.sweet || '') + '|' + (l.ice || '') + '|' + (l.addons || []).join(',') +
@@ -799,7 +880,7 @@
   function refreshPayUi() {
     if (S.tab === 'order') render();
     else if (S.tab === 'admin' && S.adminView === 'pay') render();
-    if ($sheet && !$sheet.classList.contains('hidden') && $sheet.querySelector('[data-paycard]') && S.menu) openCart();
+    if ($sheet && sheetOpen_() && $sheet.querySelector('[data-paycard]') && S.menu) openCart();
   }
   var STATUS_TEXT = { unpaid: '未付', claimed: '自稱已付', confirmed: '已確認' };
   /** 有沒有點東西（取消訂單但付過錢的人，會留一筆沒有品項的訂單等退款） */
@@ -932,7 +1013,7 @@
   function openHistory() {
     showSheet(historyHtml_(null));
     api('myHistory', {}).then(function (r) {
-      if ($sheet.classList.contains('hidden')) return;
+      if (!sheetOpen_()) return;
       showSheet(historyHtml_(r));
     }).catch(function (e) { closeSheet(); toast('讀取失敗：' + e.message, 4000); });
   }
@@ -962,7 +1043,10 @@
     }
     h += payCardHtml();
     h += '</div>';
+    var wasCart = sheetOpen_() && !!$sheet.querySelector('.carttotal');
     showSheet(h);
+    if (!wasCart) rolled_.cart = null;
+    rollAmount_('cart', $sheet.querySelector('.carttotal b:last-child'), t.amount);
   }
 
   function submit(realName) {
@@ -2273,7 +2357,7 @@
 
   // 每分鐘更新倒數；截止時間到了就重新抓資料
   setInterval(function () {
-    if (!S.menu || S.tab !== 'order' || !$sheet.classList.contains('hidden')) return;
+    if (!S.menu || S.tab !== 'order' || sheetOpen_()) return;
     if (S.menu.open && Date.now() >= S.menu.cutoff) S.menu.open = false;
     render();
   }, 60000);

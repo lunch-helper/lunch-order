@@ -13,6 +13,8 @@
   --sh-1:0 1px 2px rgba(124,45,18,.06),0 1px 1px rgba(124,45,18,.04);
   --sh-2:0 8px 24px rgba(124,45,18,.12),0 2px 6px rgba(124,45,18,.06);
   --ease:cubic-bezier(.2,.8,.2,1);
+  --spring-soft:var(--ease);
+  --spring-pop:cubic-bezier(.34,1.56,.64,1);
   /* ËàäÂêçÁ®±ÔºàÂÖ∂‰ªñÂú∞ÊñπÂèØËÉΩÈÇÑÂú®Áî®Ôºâ */
   --green:var(--primary);--green-d:var(--primary-strong);--red:var(--err)
 }
@@ -147,9 +149,13 @@ body:has(#tabs.hidden) .cat{top:calc(53px + env(safe-area-inset-top))}
 /* ---------- Â∫ïÈÉ®Ë¶ñÁ™ó ---------- */
 .sheet-wrap{position:fixed;inset:0;z-index:50;background:rgba(15,23,42,.45);display:flex;align-items:flex-end;justify-content:center;animation:fade .18s ease-out}
 .sheet{position:relative;width:100%;max-width:640px;max-height:90vh;overflow:auto;overscroll-behavior:contain;background:#fff;border-radius:var(--r-xl) var(--r-xl) 0 0;padding:8px 18px calc(18px + env(safe-area-inset-bottom));box-shadow:var(--sh-2)}
-.sheet.enter{animation:up .24s var(--ease)}
+.sheet.enter{animation:up .42s var(--spring-soft)}
+.sheet-wrap.closing{animation:fadeout .2s ease-in forwards;pointer-events:none}
+.sheet-wrap.closing>.sheet{animation:down .2s cubic-bezier(.4,0,1,1) forwards}
+@keyframes fadeout{to{opacity:0}}
+@keyframes down{to{transform:translateY(100%)}}
 .sheet::before{content:"";display:block;width:40px;height:5px;border-radius:3px;background:#E2E8F0;margin:0 auto 10px}
-@keyframes up{from{transform:translateY(32px);opacity:.4}to{transform:none;opacity:1}}
+@keyframes up{from{transform:translateY(100%)}to{transform:none}}
 @keyframes fade{from{opacity:0}to{opacity:1}}
 .sheet h3{margin:4px 48px 2px 0;font-size:21px;line-height:1.3}
 .sheet .close{position:absolute;top:14px;right:14px;display:inline-flex;align-items:center;justify-content:center;border:0;background:#F1F5F9;color:var(--sub);border-radius:50%;width:40px;height:40px}
@@ -331,16 +337,16 @@ pre.calltext{white-space:pre-wrap;background:var(--muted);border:1px solid var(-
 #app.viewin{animation:viewin .2s var(--ease)}
 @keyframes risein{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
 .item.risein{animation:risein .28s var(--ease) both}
-@keyframes pop{0%{transform:scale(1)}35%{transform:scale(1.22)}65%{transform:scale(.94)}100%{transform:scale(1)}}
-.addbtn.pop{animation:pop .4s var(--ease)}
-@keyframes bump{0%{transform:scale(1)}40%{transform:scale(1.3)}100%{transform:scale(1)}}
-.badge.bump{animation:bump .35s var(--ease) .1s}
-.bottombar .sum b.bump{display:inline-block;animation:bump .35s var(--ease)}
+@keyframes pop{from{transform:scale(.82)}to{transform:scale(1)}}
+.addbtn.pop{animation:pop .45s var(--spring-pop)}
+@keyframes bump{from{transform:scale(.7)}to{transform:scale(1)}}
+.badge.bump{animation:bump .45s var(--spring-pop) .08s backwards}
+.bottombar .sum b.bump{display:inline-block;animation:bump .45s var(--spring-pop)}
 
 /* ÊàêÂäüË¶ÜËìãÂ±§Ôºö‰∏çÊìãÊìç‰Ωú */
 .fxlayer{position:fixed;inset:0;z-index:80;pointer-events:none;overflow:hidden}
 .fxlayer.ok{display:flex;align-items:center;justify-content:center;animation:fxout 1.4s ease forwards}
-.fxlayer.ok svg{width:112px;height:112px;padding:16px;border-radius:50%;background:rgba(255,255,255,.96);box-shadow:var(--sh-2);animation:okpop .45s var(--ease)}
+.fxlayer.ok svg{width:112px;height:112px;padding:16px;border-radius:50%;background:rgba(255,255,255,.96);box-shadow:var(--sh-2);animation:okpop .5s var(--spring-pop)}
 .fxlayer.ok circle{fill:none;stroke:var(--ok);stroke-width:5;stroke-dasharray:214;stroke-dashoffset:214;animation:draw .45s ease-out forwards}
 .fxlayer.ok path{fill:none;stroke:var(--ok);stroke-width:6;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:50;stroke-dashoffset:50;animation:draw .3s ease-out .35s forwards}
 @keyframes draw{to{stroke-dashoffset:0}}
@@ -392,3 +398,6 @@ pre.calltext{white-space:pre-wrap;background:var(--muted);border:1px solid var(-
 .flashok{animation:flashok 1.6s var(--ease)}
 @keyframes flashok{0%,100%{box-shadow:var(--sh-1,0 0 0 0 transparent)}15%,55%{box-shadow:0 0 0 3px var(--ok,#16a34a)}35%,75%{box-shadow:0 0 0 1px var(--ok,#16a34a)}}
 @media (prefers-reduced-motion:reduce){.flashok{animation:none}}
+
+/* ºu¬Æ¶±Ωu°G§‰¥© linear() ™∫¬sƒ˝æπ§~•Œ°A§£§‰¥©¥N∫˚´˘§W≠±™∫§@ØÎ¶±Ωu */
+@supports (animation-timing-function:linear(0,1)){:root{--spring-soft:linear(0,0.046,0.152,0.282,0.414,0.537,0.644,0.733,0.805,0.861,0.904,0.936,0.959,0.975,0.986,0.994,0.998,1.001,1.002,1.003,1.003,1.003,1.002,1.002,1.002,1.001,1.001,1.001,1.001,1,1);--spring-pop:linear(0,0.048,0.165,0.316,0.476,0.626,0.757,0.864,0.945,1.003,1.039,1.06,1.068,1.067,1.06,1.05,1.039,1.029,1.019,1.012,1.005,1.001,0.998,0.996,0.995,0.995,0.996,0.996,0.997,0.998,1)}}

@@ -23,7 +23,7 @@ var SHEET_MENUS = 'Menus';
 var SHEET_ORDERS = 'Orders';
 var SHEET_GROUPS = 'Groups';
 // storeNotes（店家注意事項）是後來加的欄位，舊的試算表會自動補上標題
-var MENU_HEADERS = ['menuId', 'createdAt', 'store', 'phone', 'cutoff', 'status', 'itemsJson', 'createdBy', 'note', 'storeNotes', 'hidden'];
+var MENU_HEADERS = ['menuId', 'createdAt', 'store', 'phone', 'cutoff', 'status', 'itemsJson', 'createdBy', 'note', 'storeNotes', 'hidden', 'groupId'];
 // claimedAt / confirmedAt 是後來加的欄位：舊試算表第一次用到時會自動補上標題，不用手動改
 // paidAmount（已確認收到的錢）是後來加的欄位，舊的試算表會自動補上標題
 var ORDER_HEADERS = ['menuId', 'userId', 'displayName', 'linesJson', 'amount', 'updatedAt', 'paid', 'claimedAt', 'confirmedAt', 'paidAmount'];
@@ -126,6 +126,41 @@ function isAdmin_(userId) {
   return !!userId && adminIds_().indexOf(userId) >= 0;
 }
 
+/**
+ * 菜單綁群組：發布時選了群組的菜單，只有那個群組的成員（和管理員）看得到、點得了。
+ * 向 LINE 查「這個人是不是群組成員」（不用推播額度）。是成員記 6 小時；不是記 10 分鐘（剛加入群組的人很快就能點）。
+ * 查詢失敗（網路、LINE 出錯）當作不是成員，但不記，下次再查。
+ */
+function isGroupMember_(groupId, userId) {
+  if (!groupId) return true;
+  if (!userId) return false;
+  var cache = CacheService.getScriptCache(), key = 'gm_' + groupId + '_' + userId;
+  var hit = cache.get(key);
+  if (hit) return hit === '1';
+  var token = prop_('LINE_CHANNEL_ACCESS_TOKEN', '');
+  if (!token) return false;
+  var code = 0;
+  try {
+    code = UrlFetchApp.fetch('https://api.line.me/v2/bot/group/' + encodeURIComponent(groupId) + '/member/' + encodeURIComponent(userId), {
+      headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true
+    }).getResponseCode();
+  } catch (e) { return false; }
+  if (code === 200) { cache.put(key, '1', 21600); return true; }
+  if (code === 400 || code === 403 || code === 404) cache.put(key, '0', 600);
+  return false;
+}
+/** 這個人能不能看、能不能點這份菜單。memo：同一次呼叫裡，同一個群組只查一次 */
+function canAccessMenu_(user, admin, m, memo) {
+  if (admin || !m || !m.groupId) return true;
+  memo = memo || {};
+  if (!(m.groupId in memo)) memo[m.groupId] = isGroupMember_(m.groupId, user && user.userId);
+  return memo[m.groupId];
+}
+function assertMenuAccess_(user, m) {
+  if (canAccessMenu_(user, isAdmin_(user.userId), m)) return;
+  throw new Error('這份菜單只限「' + groupName_(m.groupId) + '」的成員點餐');
+}
+
 /* ------------------------------------------------------------------ */
 /* 試算表存取                                                          */
 /* ------------------------------------------------------------------ */
@@ -215,7 +250,7 @@ function rowToMenu_(r) {
     menuId: String(r.menuId), createdAt: Number(r.createdAt), store: String(r.store || ''),
     phone: String(r.phone || ''), cutoff: Number(r.cutoff), status: String(r.status || 'open'),
     items: items, createdBy: String(r.createdBy || ''), note: String(r.note || ''), storeNotes: String(r.storeNotes || ''),
-    hidden: r.hidden === true || String(r.hidden).toUpperCase() === 'TRUE', _row: r._row
+    hidden: r.hidden === true || String(r.hidden).toUpperCase() === 'TRUE', groupId: String(r.groupId || ''), _row: r._row
   };
 }
 
@@ -320,7 +355,7 @@ function publicMenu_(m, now) {
   return {
     menuId: m.menuId, store: m.store, phone: m.phone, cutoff: m.cutoff,
     cutoffText: formatTime_(m.cutoff), status: m.status, open: menuIsOpen_(m, now),
-    items: m.items, note: m.note, storeNotes: m.storeNotes || ''
+    items: m.items, note: m.note, storeNotes: m.storeNotes || '', groupId: m.groupId || ''
   };
 }
 
@@ -383,6 +418,17 @@ function apiGetMenu_(user, admin, req) {
   if (wantId && !menus.some(function (m) { return m.menuId === wantId; })) {
     try { menus = menus.concat([menuById_(wantId)]); } catch (e) {}
   }
+  // 綁了群組的菜單：不是成員就不列（先過濾再挑，免得「沒有開放中的菜單」時列出別的群組的舊菜單）
+  var denied = null;
+  if (!admin) {
+    var memo = {};
+    var wanted = wantId ? menus.filter(function (m) { return m && m.menuId === wantId; })[0] : null;
+    menus = menus.filter(function (m) { return m && canAccessMenu_(user, false, m, memo); });
+    if (wanted && !canAccessMenu_(user, false, wanted, memo)) {
+      denied = { store: wanted.store, groupName: groupName_(wanted.groupId) };
+      wantId = '';
+    }
+  }
   var act = activeMenus_(menus, now, wantId);
   var mineAll = act.length ? ordersForMenus_(act.map(function (m) { return m.menuId; }))
     .filter(function (o) { return o.userId === user.userId; }) : [];
@@ -391,7 +437,7 @@ function apiGetMenu_(user, admin, req) {
     return { menu: publicMenu_(m, now), myOrder: o ? myOrderView_(o) : null };
   });
   return {
-    ok: true, user: withRealName_(user), isAdmin: admin, now: now, menus: list,
+    ok: true, user: withRealName_(user), isAdmin: admin, now: now, menus: list, denied: denied,
     menu: list[0] ? list[0].menu : null, myOrder: list[0] ? list[0].myOrder : null
   };
 }
@@ -422,6 +468,9 @@ function canSeePay_(user, admin, req) {
 }
 
 function apiSaveOrder_(user, req) {
+  // 群組成員檢查要呼叫 LINE，放在鎖外面，不要讓其他人排隊等
+  var pre = menuById_(req.menuId);
+  if (pre) assertMenuAccess_(user, pre);
   return withLock_(function () {
     var now = Date.now();
     var m = menuById_(req.menuId);
@@ -985,17 +1034,22 @@ function apiPublishMenu_(user, req) {
   var menu = {
     menuId: 'm' + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36), createdAt: Date.now(), store: store,
     phone: cleanText_(req.phone, 30), cutoff: cutoff, status: 'open', items: items,
-    createdBy: user.userId, note: cleanText_(req.note, 100), storeNotes: cleanNotes_(req.storeNotes, 300)
+    createdBy: user.userId, note: cleanText_(req.note, 100), storeNotes: cleanNotes_(req.storeNotes, 300),
+    groupId: req.groupId ? String(req.groupId) : ''
   };
+  if (menu.groupId && !knownGroup_(menu.groupId)) throw new Error('找不到這個群組，請重新整理後再選一次');
   withLock_(function () {
     sheet_(SHEET_MENUS, MENU_HEADERS).appendRow([
       menu.menuId, menu.createdAt, menu.store, menu.phone, menu.cutoff, menu.status,
-      JSON.stringify(menu.items), menu.createdBy, menu.note, menu.storeNotes
+      JSON.stringify(menu.items), menu.createdBy, menu.note, menu.storeNotes, '', menu.groupId
     ]);
     dropCache_(RECENT_MENUS_KEY_);
   });
   var push = null;
-  if (req.pushGroupId) push = pushMenuTo_(String(req.pushGroupId), menu);
+  // 綁了群組的菜單只能推播到那個群組
+  var pushTo = req.pushGroupId ? String(req.pushGroupId) : '';
+  if (pushTo && menu.groupId && pushTo !== menu.groupId) pushTo = menu.groupId;
+  if (pushTo) push = pushMenuTo_(pushTo, menu);
   return { ok: true, menu: publicMenu_(menu, Date.now()), push: push, liffUrl: liffUrl_(menu.menuId) };
 }
 
@@ -1077,39 +1131,51 @@ function apiListMenus_() {
   return {
     ok: true,
     menus: menus.map(function (m) {
-      return { menuId: m.menuId, store: m.store, cutoff: m.cutoff, cutoffText: formatTime_(m.cutoff), open: menuIsOpen_(m, now), hidden: !!m.hidden };
+      return { menuId: m.menuId, store: m.store, cutoff: m.cutoff, cutoffText: formatTime_(m.cutoff), open: menuIsOpen_(m, now), hidden: !!m.hidden, groupId: m.groupId || '' };
     })
   };
 }
 
 var GNAME_NONE_ = '__lunch_no_group_name__';
+/** 群組名稱（向 LINE 查，記 6 小時）。拿不到就用「群組 ＋ ID 後 6 碼」 */
+function groupName_(groupId) {
+  groupId = String(groupId || '');
+  if (!groupId) return '';
+  var nk = 'gname_' + groupId;
+  var cached = CacheService.getScriptCache().get(nk);
+  // GNAME_NONE_ = 之前問過 LINE 但拿不到（例如機器人已經離開群組），先不要再問，不然每次開管理頁都要多等
+  var name = cached && cached !== GNAME_NONE_ ? cached : '';
+  var token = prop_('LINE_CHANNEL_ACCESS_TOKEN', '');
+  if (cached === null && token) {
+    var noneSec = 600;
+    try {
+      var res = UrlFetchApp.fetch('https://api.line.me/v2/bot/group/' + encodeURIComponent(groupId) + '/summary', {
+        headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true
+      });
+      var code = res.getResponseCode();
+      if (code === 200) name = JSON.parse(res.getContentText()).groupName || '';
+      else if (code === 403 || code === 404) noneSec = 86400; // 不在群組裡了：記 1 天
+    } catch (e) {}
+    // 群組名稱記 6 小時；拿不到就記「沒有」（不在群組 1 天，其他錯誤 10 分鐘）
+    if (name) CacheService.getScriptCache().put(nk, name, 21600);
+    else CacheService.getScriptCache().put(nk, GNAME_NONE_, noneSec);
+  }
+  return name || ('群組 ' + groupId.slice(-6));
+}
+
 function apiListGroups_() {
   var groups = readRows_(SHEET_GROUPS, GROUP_HEADERS).filter(function (g) { return g.groupId; });
-  var token = prop_('LINE_CHANNEL_ACCESS_TOKEN', '');
   return {
     ok: true,
     groups: groups.map(function (g) {
-      var nk = 'gname_' + g.groupId;
-      var cached = CacheService.getScriptCache().get(nk);
-      // GNAME_NONE_ = 之前問過 LINE 但拿不到（例如機器人已經離開群組），先不要再問，不然每次開管理頁都要多等
-      var name = cached && cached !== GNAME_NONE_ ? cached : '';
-      if (cached === null && token) {
-        var noneSec = 600;
-        try {
-          var res = UrlFetchApp.fetch('https://api.line.me/v2/bot/group/' + encodeURIComponent(g.groupId) + '/summary', {
-            headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true
-          });
-          var code = res.getResponseCode();
-          if (code === 200) name = JSON.parse(res.getContentText()).groupName || '';
-          else if (code === 403 || code === 404) noneSec = 86400; // 不在群組裡了：記 1 天
-        } catch (e) {}
-        // 群組名稱記 6 小時；拿不到就記「沒有」（不在群組 1 天，其他錯誤 10 分鐘）
-        if (name) CacheService.getScriptCache().put(nk, name, 21600);
-        else CacheService.getScriptCache().put(nk, GNAME_NONE_, noneSec);
-      }
-      return { groupId: String(g.groupId), name: name || ('群組 ' + String(g.groupId).slice(-6)), lastSeen: Number(g.lastSeen) || 0 };
+      return { groupId: String(g.groupId), name: groupName_(g.groupId), lastSeen: Number(g.lastSeen) || 0 };
     })
   };
+}
+/** 發布時選的群組要是機器人待過的群組 */
+function knownGroup_(groupId) {
+  groupId = String(groupId || '');
+  return !!groupId && readRows_(SHEET_GROUPS, GROUP_HEADERS).some(function (g) { return String(g.groupId) === groupId; });
 }
 
 /* ------------------------------------------------------------------ */
@@ -1153,16 +1219,19 @@ function handleEvent_(ev) {
   }
   if (tl === '今日菜單' || tl === '今天菜單' || tl === '點餐' || tl === '菜單') {
     var now = Date.now();
-    var openMenus = activeMenus_(recentMenus_(), now).filter(function (x) { return menuIsOpen_(x, now); });
+    var mine = menusForSource_(src, recentMenus_());
+    var openMenus = activeMenus_(mine, now).filter(function (x) { return menuIsOpen_(x, now); });
     if (!openMenus.length) {
-      var m = currentMenu_();
+      var m = mine.slice().sort(function (a, b) { return b.createdAt - a.createdAt; })[0];
+      if (src.type === 'user' && !m) return reply_(ev.replyToken, [textMsg_('目前沒有你可以點的菜單。\n菜單會發在你所在的午餐群組裡，請到群組輸入「今日菜單」。')]);
       return reply_(ev.replyToken, [textMsg_(m ? '今天的「' + m.store + '」已經截止囉。' : '今天還沒有發布菜單喔。')]);
     }
     return reply_(ev.replyToken, [menusFlex_(openMenus)]);
   }
   if (tl === '統計') {
     if (!isAdmin_(src.userId)) return reply_(ev.replyToken, [textMsg_('只有管理員可以看統計喔。')]);
-    var act = activeMenus_(recentMenus_(), Date.now());
+    // 在群組裡只列這個群組的菜單（和不分群組的），不要把家裡的菜單貼到公司群組
+    var act = activeMenus_(src.type === 'user' ? recentMenus_() : menusForSource_(src, recentMenus_()), Date.now());
     if (!act.length) return reply_(ev.replyToken, [textMsg_('還沒有任何菜單。')]);
     // 每份菜單一則訊息（LINE 一次回覆最多 5 則）
     return reply_(ev.replyToken, act.slice(0, 5).map(function (cm) {
@@ -1174,6 +1243,21 @@ function handleEvent_(ev) {
     return reply_(ev.replyToken, [textMsg_(HELP_TEXT)]);
   }
   // 其他訊息不回應，避免在群組裡吵到大家
+}
+
+/**
+ * 從哪裡問的，就給哪些菜單：
+ * - 群組：這個群組的菜單＋不分群組的
+ * - 1 對 1 聊天：他所在群組的菜單＋不分群組的（管理員看全部）
+ * - 多人聊天室：只有不分群組的
+ */
+function menusForSource_(src, menus) {
+  if (src.type === 'group') return menus.filter(function (m) { return !m.groupId || m.groupId === src.groupId; });
+  if (src.type === 'user') {
+    var admin = isAdmin_(src.userId), memo = {};
+    return menus.filter(function (m) { return canAccessMenu_({ userId: src.userId }, admin, m, memo); });
+  }
+  return menus.filter(function (m) { return !m.groupId; });
 }
 
 function rememberGroup_(groupId) {
@@ -1552,6 +1636,8 @@ function apiDeletePayMethod_(req) {
 
 /** 本人按「我付了」或取消。已被管理員確認的，不能自己取消。req: { menuId, claimed: true/false } */
 function apiClaimPaid_(user, req) {
+  var pre = menuById_(req.menuId);
+  if (pre) assertMenuAccess_(user, pre);
   return withLock_(function () {
     var m = menuById_(req.menuId);
     if (!m) throw new Error('找不到菜單');

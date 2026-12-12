@@ -8,7 +8,7 @@
   var $sheet = document.getElementById('sheet');
 
 
-  var APP_BUILD = '20261212-mgr2';
+  var APP_BUILD = '20261212-group';
   var pickerPending_ = false;
 
   /* ---------------- 除錯紀錄（給 iPhone 拍照問題用） ---------------- */
@@ -236,7 +236,30 @@
     renderMe();
     if (S.isAdmin) document.getElementById('tabs').classList.remove('hidden');
   }
+  /**
+   * 自動更新：GitHub Pages 會讓瀏覽器把網頁暫存 10 分鐘，LINE 內建瀏覽器有時放更久，發布新版後還是開到舊的。
+   * 打開時向伺服器問最新版本號（version.txt，發布時自動產生，不經過快取），比手上的新就重新開一次。
+   * 用 liff.line.me 的網址重開（多帶 _v=版本），網址不一樣，LINE 就不會拿暫存的舊頁面。
+   * 同一個版本 10 分鐘內只重開一次，避免一直重開；超過 6 秒才問到就不重開（使用者可能已經在操作）。
+   */
+  var RELOAD_KEY = 'lunch_reload_for';
+  function checkVersion_() {
+    if (MOCK || !CFG.LIFF_ID || !window.fetch) return;
+    var t0 = Date.now();
+    fetch('version.txt?t=' + t0, { cache: 'no-store' }).then(function (r) { return r.ok ? r.text() : ''; }).then(function (v) {
+      v = String(v || '').trim();
+      if (!v || v === APP_BUILD || !/^[\w.-]{1,40}$/.test(v) || Date.now() - t0 > 6000) return;
+      var last = {};
+      try { last = JSON.parse(localStorage.getItem(RELOAD_KEY) || '{}') || {}; } catch (e) {}
+      if (last.v === v && Date.now() - (last.t || 0) < 600000) return;
+      try { localStorage.setItem(RELOAD_KEY, JSON.stringify({ v: v, t: Date.now() })); } catch (e) {}
+      dbg_('有新版本 ' + v + '（目前 ' + APP_BUILD + '），重新開啟');
+      var url = liffUrl(deepMenuId_());
+      location.replace(url + (url.indexOf('?') >= 0 ? '&' : '?') + '_v=' + encodeURIComponent(v));
+    }).catch(function () {});
+  }
   function init() {
+    checkVersion_();
     var cached = loadBootCache_();
     var first = true;
     function firstView_() {
@@ -314,6 +337,8 @@
   function applyMenuList_(r, wantId) {
     var list = r.menus || (r.menu ? [{ menu: r.menu, myOrder: r.myOrder }] : []);
     S.menuList = list;
+    // 分享連結指定的菜單綁了別的群組（自己不是成員）
+    S.denied = r.denied || null;
     var cur = S.menu ? S.menu.menuId : '';
     var last = '';
     try { last = localStorage.getItem(LAST_MENU_KEY) || ''; } catch (e) {}
@@ -504,16 +529,21 @@
     return '（還剩 ' + (min >= 60 ? Math.floor(min / 60) + ' 小時 ' : '') + (min % 60) + ' 分）';
   }
 
+  function deniedHtml_() {
+    var d = S.denied;
+    return d ? '<div class="banner warn">' + icon('lock') + '<span>「' + esc(d.store) + '」只限「' + esc(d.groupName) + '」的成員點餐。' +
+      '如果你在那個群組裡，請從群組的連結打開，或在群組輸入「今日菜單」。</span></div>' : '';
+  }
   function renderOrder() {
     var m = S.menu;
     if (!m) {
-      $app.innerHTML = staleHtml_() + '<div class="empty"><div class="big">' + icon('utensils', 'xl') + '</div><p><b>今天還沒有發布菜單</b></p>' +
+      $app.innerHTML = staleHtml_() + deniedHtml_() + '<div class="empty"><div class="big">' + icon('utensils', 'xl') + '</div><p><b>今天還沒有發布菜單</b></p>' +
         (S.isAdmin ? '<button class="btn primary" data-act="tab" data-tab="admin">去發布菜單</button>' : '<p class="muted">等管理員發布後再回來看看</p>') + '</div>' + myIdLink();
       return;
     }
     syncMenuEntry_();
     var soon = m.open && m.cutoff - Date.now() < 30 * 60000;
-    var h = staleHtml_() + switcherHtml_() + '<div class="card"><div class="row between">' + statusChip(m) +
+    var h = staleHtml_() + deniedHtml_() + switcherHtml_() + '<div class="card"><div class="row between">' + statusChip(m) +
       (m.phone ? '<a class="phonebtn" href="tel:' + esc(m.phone.replace(/[^\d+]/g, '')) + '">' + icon('phone') + esc(m.phone) + '</a>' : '') + '</div>' +
       '<div class="store">' + esc(m.store) + '</div>' +
       '<div class="meta' + (soon ? ' soon' : '') + '">' + icon('clock') + '<span>' + esc(m.cutoffText) + ' 截止 ' + remainText(m) + '</span></div>' +
@@ -976,9 +1006,22 @@
     if (parseCutoff_(s) <= Date.now() + 10 * 60000) s = toLocalInput_(Date.now() + 60 * 60000);
     return s;
   }
+  var LAST_GROUP_KEY = 'lunch_last_group';
+  function groupNameOf_(id) {
+    var g = id ? (S.groups || []).filter(function (x) { return x.groupId === id; })[0] : null;
+    return g ? g.name : (id ? '群組 ' + String(id).slice(-6) : '');
+  }
+  /** 發布頁選的群組：機器人已經不在那個群組（清單裡沒有）就當作「所有人」 */
+  function draftGroup_(d) {
+    return d.groupId && (S.groups || []).some(function (g) { return g.groupId === d.groupId; }) ? d.groupId : '';
+  }
   function loadDraft() {
     try { S.draft = JSON.parse(localStorage.getItem('lunch_admin_draft') || 'null'); } catch (e) {}
-    if (!S.draft) S.draft = { store: '', phone: '', note: '', storeNotes: '', cutoff: '', items: [], pushGroupId: '' };
+    if (!S.draft) {
+      var lastGroup = '';
+      try { lastGroup = localStorage.getItem(LAST_GROUP_KEY) || ''; } catch (e) {}
+      S.draft = { store: '', phone: '', note: '', storeNotes: '', cutoff: '', items: [], groupId: lastGroup, pushGroup: false };
+    }
     if (!S.draft.cutoff || parseCutoff_(S.draft.cutoff) <= Date.now()) S.draft.cutoff = defaultCutoff();
   }
   function saveAdminDraft() { try { localStorage.setItem('lunch_admin_draft', JSON.stringify(S.draft)); } catch (e) {} }
@@ -1133,11 +1176,12 @@
     var d = S.draft, h = '';
     if (S.published) {
       h += '<div class="card"><h2>' + icon('checkCircle') + '已發布「' + esc(S.published.store) + '」</h2>' +
+        (S.published.groupId ? '<p class="muted small">' + icon('lock') + ' 只限「' + esc(groupNameOf_(S.published.groupId)) + '」的成員點餐</p>' : '') +
         (S.publishedPush ? '<div class="banner ' + (S.publishedPush.ok ? 'ok">已推播到群組' : 'err">' + esc(S.publishedPush.error)) + '</div>' : '') +
         '<p class="muted">接下來把點餐連結給大家（以下兩種都不會用到推播額度）：</p>' +
         '<button class="btn primary block lg" data-act="share">' + icon('share') + '用我的 LINE 分享到群組</button>' +
         '<button class="btn block" style="margin-top:8px" data-act="copyLink">' + icon('link') + '複製點餐連結</button>' +
-        '<p class="muted small">或在群組輸入「今日菜單」，機器人會回覆所有開放中菜單的點餐按鈕。</p>' +
+        '<p class="muted small">或在群組輸入「今日菜單」，機器人會回覆' + (S.published.groupId ? '這份菜單和其他不限群組的菜單' : '所有開放中菜單') + '的點餐按鈕。</p>' +
         '<p class="muted small">其他開放中的菜單不受影響，大家在點餐頁上方可以切換（例如便當＋飲料）。</p>' +
         '<button class="btn block" style="margin-top:8px" data-act="newDraft">' + icon('plus') + '再發布另一份菜單</button></div>';
       var ps = S.publishedStore;
@@ -1181,10 +1225,12 @@
       '<div class="label">點餐截止時間 *</div><input class="txt" type="datetime-local" data-field="cutoff" value="' + esc(d.cutoff) + '">' +
       '<div class="label">給大家的備註（選填）</div><input class="txt" data-field="note" maxlength="100" value="' + esc(d.note) + '" placeholder="例如：12:00 送到 3 樓">' +
       '<div class="label">店家注意事項（選填）</div><textarea class="txt" data-field="storeNotes" rows="3" maxlength="300" placeholder="例如：本店飲品使用台灣鮮乳">' + esc(d.storeNotes || '') + '</textarea>' +
-      '<div class="label">發布後推播到群組？</div><select class="txt" data-field="pushGroupId"><option value="">不推播（建議，省額度）</option>' +
-      S.groups.map(function (g) { return '<option value="' + esc(g.groupId) + '"' + (d.pushGroupId === g.groupId ? ' selected' : '') + '>推播到：' + esc(g.name) + '</option>'; }).join('') +
-      '</select><p class="muted small">推播會用掉 LINE 免費額度，群組有幾個人就算幾則。不推播的話，可以用「分享」按鈕或在群組輸入「今日菜單」，都不用錢。' +
+      '<div class="label">這份菜單給誰點？</div><select class="txt" data-field="groupId"><option value="">所有人（拿到連結就能點）</option>' +
+      S.groups.map(function (g) { return '<option value="' + esc(g.groupId) + '"' + (draftGroup_(d) === g.groupId ? ' selected' : '') + '>只限「' + esc(g.name) + '」的成員</option>'; }).join('') +
+      '</select><p class="muted small">選了群組，就只有那個群組的人看得到、點得了，在別的群組輸入「今日菜單」也不會出現。' +
       (S.groups.length ? '' : '<br>（機器人還沒加入任何群組，或群組裡還沒人說過話。）') + '</p>' +
+      (draftGroup_(d) ? '<label class="drinkchk"><input type="checkbox" id="pubPush"' + (d.pushGroup ? ' checked' : '') + '> 發布後推播到「' + esc(groupNameOf_(draftGroup_(d))) + '」</label>' +
+        '<p class="muted small">推播會用掉 LINE 免費額度，群組有幾個人就算幾則。不推播的話，可以用「分享」按鈕或在群組輸入「今日菜單」，都不用錢。</p>' : '') +
       '<div class="pubbar"><button class="btn primary block lg" data-act="publish"' + (S.publishing ? ' disabled' : '') + '>' + (S.publishing ? '<span class="spinner inline"></span> 發布中…' : icon('send') + '發布今日菜單') + '</button></div>' +
       '<p class="muted small">只想先存菜單、還不發布？到上方「<a href="#" data-act="aview" data-v="stores">菜單管理</a>」→「新增」→ 拍照讓 AI 辨識 → 儲存。之後在這頁上方的常用店家點一下就能帶入。</p></div>';
     return h;
@@ -1202,6 +1248,7 @@
     var m = r.menu, s = r.summary;
     h += '<div class="card"><div class="row between">' + statusChip(m) + '<span class="muted small">' + esc(m.cutoffText) + ' 截止</span></div>' +
       '<div class="store">' + esc(m.store) + '</div>' +
+      (m.groupId ? '<div class="muted small">' + icon('lock') + ' 只限「' + esc(groupNameOf_(m.groupId)) + '」的成員</div>' : '') +
       '<div class="grid3" style="margin:10px 0">' +
       '<div class="stat"><b>' + s.totalQty + '</b><span>總份數</span></div>' +
       '<div class="stat"><b>' + s.personCount + '</b><span>點餐人數</span></div>' +
@@ -1454,11 +1501,13 @@
     if (!d.cutoff) return toast('請設定截止時間');
     if (parseCutoff_(d.cutoff) <= Date.now()) return toast('截止時間要晚於現在');
     var noPrice = clean.filter(function (i) { return i.price === null; }).length;
-    var gname = d.pushGroupId ? (S.groups.filter(function (g) { return g.groupId === d.pushGroupId; })[0] || {}).name : '';
+    var gid = draftGroup_(d), gname = groupNameOf_(gid);
     if (!confirm('確定發布「' + d.store + '」？\n共 ' + clean.length + ' 個品項' + (noPrice ? '（' + noPrice + ' 個沒有價格）' : '') +
-      '\n截止：' + formatTime_(parseCutoff_(d.cutoff)) + (gname ? '\n會推播到：' + gname : ''))) return;
+      '\n截止：' + formatTime_(parseCutoff_(d.cutoff)) + '\n給誰點：' + (gid ? '只限「' + gname + '」' : '所有人') +
+      (gid && d.pushGroup ? '\n會推播到：' + gname : ''))) return;
     S.publishing = true; render();
-    api('publishMenu', { store: d.store, phone: d.phone, note: d.note, storeNotes: d.storeNotes || '', cutoff: d.cutoff, items: clean, pushGroupId: d.pushGroupId }).then(function (r) {
+    try { localStorage.setItem(LAST_GROUP_KEY, gid); } catch (e) {}
+    api('publishMenu', { store: d.store, phone: d.phone, note: d.note, storeNotes: d.storeNotes || '', cutoff: d.cutoff, items: clean, groupId: gid || undefined, pushGroupId: gid && d.pushGroup ? gid : '' }).then(function (r) {
       S.publishing = false;
       S.published = r.menu; S.publishedPush = r.push; celebrate_('confetti');
       S.publishedStore = { store: cleanText_(d.store, 40), phone: cleanText_(d.phone, 30), notes: cleanNotes_(d.storeNotes, 300), items: clean };
@@ -2152,7 +2201,11 @@
 
   document.addEventListener('change', function (ev) {
     var t = ev.target;
-    if (t.dataset && t.dataset.drink) {
+    if (t.id === 'pubPush' && S.draft) {
+      S.draft.pushGroup = !!t.checked; saveAdminDraft();
+    } else if (t.dataset && t.dataset.field === 'groupId' && S.draft) {
+      S.draft.groupId = t.value; S.draft.pushGroup = false; saveAdminDraft(); render();
+    } else if (t.dataset && t.dataset.drink) {
       var tgd = editTarget_(t.dataset.scope);
       tgd.items[Number(t.dataset.i)].isDrink = !!t.checked;
       tgd.dirty = true; saveEditTarget_(t.dataset.scope);

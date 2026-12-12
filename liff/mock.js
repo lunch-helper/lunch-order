@@ -35,7 +35,7 @@
     { name: '蘆薈', price: 10, category: '加料', isAddon: true },
     { name: '嫩仙草', price: 10, category: '加料', isAddon: true }
   ]);
-  var me = { userId: 'Umock000000000000000000000000me', name: '柏全', picture: '', realName: '' };
+  var me = { userId: 'Umock000000000000000000000000me', name: '小林', picture: '', realName: '' };
   var state = {
     menus: [{
       menuId: 'mdemo', createdAt: now - 3600e3, store: '好味便當', phone: '02-2345-6789',
@@ -94,7 +94,7 @@
   function cur() { return state.menus.slice().sort(function (a, b) { return b.createdAt - a.createdAt; })[0] || null; }
   function byId(id) { return id ? state.menus.filter(function (m) { return m.menuId === id; })[0] : cur(); }
   function pub(m) {
-    return m && { menuId: m.menuId, store: m.store, phone: m.phone, cutoff: m.cutoff, cutoffText: formatTime_(m.cutoff), status: m.status, open: menuIsOpen_(m, Date.now()), items: m.items, note: m.note, storeNotes: m.storeNotes || '' };
+    return m && { menuId: m.menuId, store: m.store, phone: m.phone, cutoff: m.cutoff, cutoffText: formatTime_(m.cutoff), status: m.status, open: menuIsOpen_(m, Date.now()), items: m.items, note: m.note, storeNotes: m.storeNotes || '', groupId: m.groupId || '' };
   }
   function mine(m) {
     var o = m && state.orders.filter(function (o) { return o.menuId === m.menuId && o.userId === me.userId; })[0];
@@ -137,7 +137,7 @@
       var rn = cleanText_(d.realName, 20);
       if (!rn) throw new Error('請填本名');
       me.realName = rn;
-      state.orders.forEach(function (o) { if (o.userId === me.userId) o.name = rn + '（柏全）'; });
+      state.orders.forEach(function (o) { if (o.userId === me.userId) o.name = rn + '（小林）'; });
       return { realName: rn };
     },
     cancelOrder: function (d) { return handlers.saveOrder({ menuId: d.menuId, lines: [] }); },
@@ -173,7 +173,7 @@
       if (!cleanText_(d.store)) throw new Error('請填店名');
       var cutoff = parseCutoff_(d.cutoff);
       if (cutoff <= Date.now()) throw new Error('截止時間要晚於現在');
-      var m = { menuId: 'm' + Date.now().toString(36), createdAt: Date.now(), store: cleanText_(d.store, 40), phone: cleanText_(d.phone, 30), cutoff: cutoff, status: 'open', items: items, note: cleanText_(d.note, 100), storeNotes: cleanNotes_(d.storeNotes, 300) };
+      var m = { menuId: 'm' + Date.now().toString(36), createdAt: Date.now(), store: cleanText_(d.store, 40), phone: cleanText_(d.phone, 30), cutoff: cutoff, status: 'open', items: items, note: cleanText_(d.note, 100), storeNotes: cleanNotes_(d.storeNotes, 300), groupId: d.groupId ? String(d.groupId) : '' };
       state.menus.push(m);
       return { menu: pub(m), push: d.pushGroupId ? { ok: true } : null, liffUrl: 'https://liff.line.me/MOCK' };
     },

@@ -45,6 +45,9 @@ jobs:
         run: |
           mkdir -p _site
           cp liff/*.html liff/*.js liff/*.css _site/
+          # 版本號給點餐頁的「自動更新」比對（跟 app.js 的 APP_BUILD 一樣）
+          grep -o "APP_BUILD = '[^']*'" liff/app.js | cut -d"'" -f2 > _site/version.txt
+          test -s _site/version.txt
           touch _site/.nojekyll
       - uses: actions/upload-pages-artifact@v3
         with:

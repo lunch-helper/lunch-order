@@ -5,7 +5,7 @@ const { loadBackend } = require('./load');
 
 const LOGIN_CH = '2001234567';
 const USERS = {
-  tokAdmin: { userId: 'Uadmin', displayName: '柏全' },
+  tokAdmin: { userId: 'Uadmin', displayName: '小林' },
   tokA: { userId: 'Ua', displayName: '小美' },
   tokB: { userId: 'Ub', displayName: '阿明' },
   tokOther: { userId: 'Ux', displayName: '別的app' }

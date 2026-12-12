@@ -19,7 +19,7 @@ function setup(handler, extraProps) {
     props,
     fetchHandler(url, opts) {
       if (url.includes('oauth2/v2.1/verify')) return [200, { client_id: LOGIN_CH, expires_in: 3600 }];
-      if (url.endsWith('/v2/profile')) return [200, { userId: 'Uadmin', displayName: '柏全' }];
+      if (url.endsWith('/v2/profile')) return [200, { userId: 'Uadmin', displayName: '小林' }];
       if (url.includes('generativelanguage.googleapis.com')) return handler(url, opts && opts.payload ? JSON.parse(opts.payload) : null);
       throw new Error('unexpected ' + url);
     }

@@ -106,7 +106,7 @@ test('activeMenus_：開放中的全部列出（先發布的在前），最近�
 
 /* ---------- 後端 ---------- */
 const LOGIN_CH = '2001234567';
-const USERS = { tokAdmin: { userId: 'Uadmin', displayName: '柏全' }, tokA: { userId: 'Ua', displayName: '小美' } };
+const USERS = { tokAdmin: { userId: 'Uadmin', displayName: '小林' }, tokA: { userId: 'Ua', displayName: '小美' } };
 function setup(geminiText) {
   const gas = makeGas({
     props: { LIFF_ID: LOGIN_CH + '-AbCdEf', LINE_CHANNEL_ACCESS_TOKEN: 'botToken', GEMINI_API_KEY: 'gkey', ADMIN_USER_IDS: 'Uadmin', WEBHOOK_KEY: 'wk' },

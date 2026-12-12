@@ -5,7 +5,7 @@ const { loadBackend, loadCore } = require('./load');
 const C = loadCore();
 
 const LOGIN_CH = '2001234567';
-const USERS = { tokAdmin: { userId: 'Uadmin', displayName: '柏全' }, tokA: { userId: 'Ua', displayName: '小美' }, tokB: { userId: 'Ub', displayName: '阿明' } };
+const USERS = { tokAdmin: { userId: 'Uadmin', displayName: '小林' }, tokA: { userId: 'Ua', displayName: '小美' }, tokB: { userId: 'Ub', displayName: '阿明' } };
 
 function setup(preSheets) {
   const gas = makeGas({

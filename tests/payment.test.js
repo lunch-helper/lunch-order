@@ -5,7 +5,7 @@ const { loadBackend, loadCore } = require('./load');
 const C = loadCore();
 
 const LOGIN_CH = '2001234567';
-const USERS = { tokAdmin: { userId: 'Uadmin', displayName: '柏全' }, tokA: { userId: 'Ua', displayName: '小美' }, tokB: { userId: 'Ub', displayName: '阿明' } };
+const USERS = { tokAdmin: { userId: 'Uadmin', displayName: '小林' }, tokA: { userId: 'Ua', displayName: '小美' }, tokB: { userId: 'Ub', displayName: '阿明' } };
 
 function setup(preSheets) {
   const gas = makeGas({
@@ -88,8 +88,8 @@ test('收款方式：存圖片（分段存進試算表、讀回來一模一樣�
   assert.strictEqual(api('tokA', 'getPayInfo').methods[0].image, img);
   // 編輯：不給圖片 → 保留
   const payId = r.methods[0].payId;
-  let e = api('tokAdmin', 'savePayMethod', { payId, label: 'LINE Pay（柏全）', note: '備註改了' });
-  assert.strictEqual(e.methods[0].label, 'LINE Pay（柏全）');
+  let e = api('tokAdmin', 'savePayMethod', { payId, label: 'LINE Pay（小林）', note: '備註改了' });
+  assert.strictEqual(e.methods[0].label, 'LINE Pay（小林）');
   assert.strictEqual(e.methods[0].image, img);
   // 換成短圖片：舊的分段要清乾淨
   e = api('tokAdmin', 'savePayMethod', { payId, label: 'LINE Pay', imageData: 'data:image/png;base64,iVBORw0KGgo=' });
@@ -237,21 +237,21 @@ test('收款方式：LINE Pay 轉帳按鈕（只開按鈕不用圖片、舊版�
   assert.strictEqual(r.methods[0].linePay, false, '舊資料沒有這欄 → 不顯示按鈕');
   assert.strictEqual(r.methods[0].linePayName, '');
   // 只開 LINE Pay 按鈕，沒有圖片也沒有備註 → 可以存
-  r = api('tokAdmin', 'savePayMethod', { label: 'LINE Pay', linePay: true, linePayName: '柏全' });
+  r = api('tokAdmin', 'savePayMethod', { label: 'LINE Pay', linePay: true, linePayName: '小林' });
   assert.ok(r.ok, r.error);
   const lp = r.methods.find(m => m.label === 'LINE Pay');
-  assert.strictEqual(lp.linePay, true); assert.strictEqual(lp.linePayName, '柏全');
+  assert.strictEqual(lp.linePay, true); assert.strictEqual(lp.linePayName, '小林');
   assert.deepStrictEqual(gas.sheets.Payments.data[0].slice(8), ['linePay', 'linePayName'], '舊試算表自動補標題');
   // 有點餐的同事開頁（不含圖片的清單）也拿得到
   const mm = api('tokAdmin', 'publishMenu', { store: '店', cutoff: future(), items: [{ name: '飯', price: 100 }] }).menu;
   api('tokA', 'saveOrder', { menuId: mm.menuId, lines: [{ itemId: 'i1', qty: 1 }] });
   const meta = api('tokA', 'getPayInfo', { lazyPayImages: true }).methods.find(m => m.payId === lp.payId);
-  assert.strictEqual(meta.linePay, true); assert.strictEqual(meta.linePayName, '柏全');
+  assert.strictEqual(meta.linePay, true); assert.strictEqual(meta.linePayName, '小林');
   // 舊版網頁編輯（沒送 linePay）→ 保留
   r = api('tokAdmin', 'savePayMethod', { payId: lp.payId, label: 'LINE Pay 轉帳', note: '謝謝' });
   assert.ok(r.ok, r.error);
   let m = r.methods.find(x => x.payId === lp.payId);
-  assert.strictEqual(m.linePay, true); assert.strictEqual(m.linePayName, '柏全');
+  assert.strictEqual(m.linePay, true); assert.strictEqual(m.linePayName, '小林');
   // 關掉按鈕，又沒圖片沒備註 → 不行
   assert.match(api('tokAdmin', 'savePayMethod', { payId: lp.payId, label: 'LINE Pay', note: '', linePay: false }).error, /至少/);
   // 關掉按鈕但有備註 → 可以，名字清掉，開頁清單也跟著更新（快取有清）

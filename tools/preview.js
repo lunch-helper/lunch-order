@@ -111,11 +111,11 @@ const server = http.createServer((req, res) => {
   // 第一次點餐要填本名
   check('第一次送出先問本名', await evalJs(`!!document.getElementById('realNameInput')`));
   await shot('11b-real-name.png', true);
-  await evalJs(`document.getElementById('realNameInput').value = '王柏全'`);
+  await evalJs(`document.getElementById('realNameInput').value = '林小華'`);
   await click('.sheet [data-act=saveRealName]'); await sleep(600);
   // 送出後自動打開「我的訂單」，裡面有金額、收款碼、「我付了」
   check('送出後顯示付款卡：你要付 $233', (await text('.sheet .paycard .owe')) === '你要付 $233');
-  check('付款卡列出 2 種收款方式（含 QR 圖片）', (await evalJs(`document.querySelectorAll('.sheet .paym').length`)) === 2 && (await evalJs(`document.querySelectorAll('.sheet .paym img.payqr').length`)) === 1);
+  check('付款卡列出 2 種收款方式（不顯示收款圖片）', (await evalJs(`document.querySelectorAll('.sheet .paym').length`)) === 2 && (await evalJs(`document.querySelectorAll('.sheet .paym img').length`)) === 0);
   await shot('12-pay-card-after-submit.png', true);
   await click('.sheet [data-act=claimPaid][data-v="1"]'); await sleep(300);
   check('按「我付了」→ 自稱已付（待確認）', (await text('.sheet .paycard')).includes('自稱已付') && (await text('.sheet .paycard')).includes('等管理員確認'));
@@ -135,7 +135,7 @@ const server = http.createServer((req, res) => {
   await click('[data-act=aview][data-v=summary]'); await sleep(600);
   await evalJs(`(()=>{const s=document.getElementById('sumMenu'); if (s.value!=='mdemo'){ s.value='mdemo'; s.dispatchEvent(new Event('change',{bubbles:true})); }})()`); await sleep(600);
   const chips = await evalJs(`[...document.querySelectorAll('.person2 .chip')].map(c=>c.closest('.person2').querySelector('.nm').firstChild.textContent.trim()+':'+c.textContent)`);
-  check('統計頁每人顯示付款狀態：' + JSON.stringify(chips), chips.includes('小美:未付') && chips.includes('阿明:自稱已付') && chips.includes('王經理:已確認') && chips.includes('柏全:自稱已付'));
+  check('統計頁每人顯示付款狀態：' + JSON.stringify(chips), chips.includes('小美:未付') && chips.includes('阿明:自稱已付') && chips.includes('王經理:已確認') && chips.includes('小林:自稱已付'));
   check('顯示已確認／自稱已付／未付金額', (await text('.grid3')).includes('已確認收款') && (await text('.grid3')).includes('自稱已付') && (await text('.grid3')).includes('未付'));
   await shot('14-admin-summary-pay.png', true);
   await evalJs(`(()=>{const b=[...document.querySelectorAll('[data-act=confirmPay][data-v="1"]')].find(x=>x.closest('.person2').textContent.includes('阿明')); b.click();})()`); await sleep(400);
@@ -149,12 +149,9 @@ const server = http.createServer((req, res) => {
   check('收款方式列表 2 個', (await evalJs(`document.querySelectorAll('.store-row').length`)) === 2);
   await shot('15-admin-pay-list.png', true);
   await click('[data-act=payNew]'); await sleep(200);
-  await evalJs(`(async()=>{const c=document.createElement('canvas');c.width=900;c.height=900;const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,900,900);x.fillStyle='#000';for(let i=0;i<30;i++)for(let j=0;j<30;j++)if(((i*7+j*13+i*j)%3)===0)x.fillRect(60+i*26,60+j*26,24,24);
-    const blob=await new Promise(r=>c.toBlob(r,'image/png'));const f=new File([blob],'qr.png',{type:'image/png'});const dt=new DataTransfer();dt.items.add(f);const inp=document.getElementById('payImageInput');inp.files=dt.files;inp.dispatchEvent(new Event('change',{bubbles:true}));})()`);
-  await sleep(900);
-  await evalJs(`(()=>{const i=document.querySelector('[data-pfield=label]'); i.value='街口支付'; i.dispatchEvent(new Event('input',{bubbles:true}));})()`);
-  const imgLen = await evalJs(`document.querySelector('.payqr') ? document.querySelector('.payqr').src.length : 0`);
-  check('選圖後自動縮小成 JPEG，大小在上限內（' + imgLen + ' 字元）', imgLen > 1000 && imgLen <= 130000 && (await evalJs(`document.querySelector('.payqr').src.startsWith('data:image/jpeg')`)));
+  check('收款方式編輯頁沒有上傳圖片', !(await evalJs(`!!document.querySelector('[for=payImageInput]')`)));
+  await evalJs(`(()=>{const i=document.querySelector('[data-pfield=label]'); i.value='街口支付'; i.dispatchEvent(new Event('input',{bubbles:true}));
+    const n=document.querySelector('[data-pfield=note]'); n.value='街口帳號 123456'; n.dispatchEvent(new Event('input',{bubbles:true}));})()`);
   await shot('16-admin-pay-editor.png', true);
   await click('[data-act=paySave]'); await sleep(500);
   check('儲存後列表變 3 個', (await evalJs(`document.querySelectorAll('.store-row').length`)) === 3);
@@ -163,13 +160,14 @@ const server = http.createServer((req, res) => {
   await click('[data-act=aview][data-v=publish]'); await sleep(200);
   check('發布頁顯示常用店家快捷', (await evalJs(`document.querySelectorAll('[data-act=useStore]').length`)) === 2);
   await click('[data-act=aview][data-v=stores]'); await sleep(200);
-  check('常用店家列表 2 家，顯示更新時間', (await evalJs(`document.querySelectorAll('.store-row').length`)) === 2 && (await evalJs(`document.body.textContent.includes('更新於')`)));
+  check('菜單管理：常用店家 2 家，顯示更新日期', (await evalJs(`document.querySelectorAll('.mgrgroup.favg .mrow').length`)) === 2 && (await evalJs(`document.body.textContent.includes('更新')`)));
   await shot('8-stores-list.png', true);
-  await click('.store-row [data-act=editStore]'); await sleep(200);
+  await click('.mgrgroup.favg [data-act=mgrMore]'); await sleep(300);
+  await click('[data-act=mgrDo][data-do=editStore]'); await sleep(200);
   await shot('9-store-editor.png', true);
   await evalJs(`(()=>{const i=document.querySelector('[data-sfield=phone]'); i.value='02-9999-0000'; i.dispatchEvent(new Event('input',{bubbles:true}));})()`);
   await click('[data-act=saveStore]'); await sleep(400);
-  check('儲存店家後回列表', (await evalJs(`document.querySelectorAll('.store-row').length`)) === 2 && (await evalJs(`document.body.textContent.includes('02-9999-0000')`)));
+  check('儲存店家後回列表', (await evalJs(`document.querySelectorAll('.mgrgroup.favg .mrow').length`)) === 2 && !(await evalJs(`!!document.querySelector('[data-act=backStores]')`)));
 
   // 用常用店家發布
   await click('[data-act=aview][data-v=publish]'); await sleep(200);

@@ -78,7 +78,7 @@ function setup(geminiHandler, extraProps) {
       if (url.includes('oauth2/v2.1/verify')) return [200, { client_id: LOGIN_CH, expires_in: 3600 }];
       if (url.endsWith('/v2/profile')) {
         const t = opts.headers.Authorization.replace('Bearer ', '');
-        return [200, t === 'tokAdmin' ? { userId: 'Uadmin', displayName: '柏全' } : { userId: 'Ua', displayName: '小美' }];
+        return [200, t === 'tokAdmin' ? { userId: 'Uadmin', displayName: '小林' } : { userId: 'Ua', displayName: '小美' }];
       }
       if (url.includes('generativelanguage.googleapis.com')) return geminiHandler(JSON.parse(opts.payload), url);
       throw new Error('unexpected ' + url);

@@ -8,7 +8,7 @@
   var $sheet = document.getElementById('sheet');
 
 
-  var APP_BUILD = '20261212-mgr';
+  var APP_BUILD = '20261212-mgr2';
   var pickerPending_ = false;
 
   /* ---------------- 除錯紀錄（給 iPhone 拍照問題用） ---------------- */
@@ -129,6 +129,8 @@
     chevronRight: '<path d="m9 18 6-6-6-6"/>',
     arrowLeft: '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
     bug: '<path d="m8 2 1.88 1.88"/><path d="M14.12 3.88 16 2"/><path d="M9 7.13v-1a3 3 0 1 1 6 0v1"/><path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6"/><path d="M12 20v-9"/>',
+    more: '<circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/><circle cx="5" cy="12" r="1.6"/>',
+    edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
     link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>'
   };
   function icon(name, size) {
@@ -1698,7 +1700,6 @@
       seen[k] = true; return true;
     });
   }
-  /** 菜單管理：上面是 ★ 常用店家，下面是歷史菜單。新增、修改、刪除都在這裡 */
   /** 歷史菜單按「編輯」：用那份菜單的內容打開編輯頁，儲存後變成常用店家 */
   function editMenu(menuId) {
     if (!menuId || S.copyingMenu) return;
@@ -1718,42 +1719,73 @@
       open(r.menu);
     }).catch(function (e) { S.copyingMenu = ''; render(); toast('讀取菜單失敗：' + e.message, 4000); });
   }
+  /** 菜單管理：上面是 ★ 常用店家，下面是歷史菜單。一家一行，右邊「發布」和「⋯」（編輯、常用、刪除收在選單裡） */
   function storesHtml() {
     var e = S.storeEdit;
     if (e) return storeEditorHtml(e);
     var past = historyMenus_(), total = S.stores.length + past.length;
-    var h = '<div class="card"><div class="row between"><h2 style="margin:0">' + icon('clipboard') + '菜單管理</h2>' +
-      '<button class="btn primary sm" data-act="newStore">' + icon('plus') + '新增</button></div>' +
-      '<p class="muted small">常用店家排在最上面，發布頁可以一鍵帶入。歷史菜單按 ☆ 或編輯後儲存，就會變成常用店家。</p>';
-    if (!total) return h + '<div class="empty"><div class="big">' + icon('store', 'xl') + '</div>還沒有任何菜單<br><span class="small">按「新增」拍菜單，或到發布頁發布第一份菜單。</span></div></div>';
-    if (total > 8) h += '<input class="txt" type="search" data-pubsearch="mgr" placeholder="搜尋店名" style="margin-top:8px">';
-    h += '<div data-chips="mgr">';
-    if (S.stores.length) h += '<div class="mgrhead">' + icon('star') + '常用店家（' + S.stores.length + '）</div>';
-    S.stores.forEach(function (st) {
-      if (st.saving) {
-        h += '<div class="store-row" data-name="' + esc(st.name) + '"><span class="avatar">' + icon('store', 'lg') + '</span><div class="info"><div class="nm"><span class="spinner inline"></span> ' + esc(st.name) + '</div><div class="muted small">儲存中…</div></div></div>';
-        return;
-      }
-      h += '<div class="store-row mgr" data-name="' + esc(st.name) + '"><span class="avatar fav">' + icon('star', 'lg') + '</span><div class="info"><div class="nm">' + esc(st.name) + '</div>' +
-        '<div class="muted small">' + st.itemCount + ' 個品項' + (st.phone ? '・' + esc(st.phone) : '') + '・更新於 ' + esc(st.updatedText) + '</div>' +
-        '<div class="acts"><button class="btn primary sm" data-act="useStore" data-id="' + esc(st.storeId) + '">發布</button>' +
-        '<button class="btn sm" data-act="editStore" data-id="' + esc(st.storeId) + '">編輯</button>' +
-        '<button class="iconbtn fav" data-act="unfavStore" data-id="' + esc(st.storeId) + '" aria-label="移除常用店家" title="移除常用店家">' + icon('star') + '</button></div></div></div>';
+    var h = '<div class="mgrtop"><div><h2>菜單管理</h2><p class="muted small">常用店家可以在發布頁一鍵帶入</p></div>' +
+      '<button class="btn primary sm" data-act="newStore">' + icon('plus') + '新增</button></div>';
+    if (!total) return h + '<div class="card"><div class="empty"><div class="big">' + icon('store', 'xl') + '</div>還沒有任何菜單<br><span class="small">按「新增」拍菜單，或到發布頁發布第一份菜單。</span></div></div>';
+    if (total > 8) h += '<input class="txt mgrsearch" type="search" data-mgrsearch="1" placeholder="搜尋店名">';
+    var row = function (name, sub, pubAct, id, kind, busy) {
+      return '<div class="mrow" data-name="' + esc(name) + '"><div class="info"><div class="nm">' + esc(name) + '</div><div class="sub">' + sub + '</div></div>' +
+        '<button class="btn sm pub" data-act="' + pubAct + '" data-id="' + esc(id) + '"' + (busy || S.copyingMenu ? ' disabled' : '') + '>' +
+        (busy ? '<span class="spinner inline"></span>' : '發布') + '</button>' +
+        '<button class="iconbtn" data-act="mgrMore" data-kind="' + kind + '" data-id="' + esc(id) + '" aria-label="更多">' + icon('more') + '</button></div>';
+    };
+    if (S.stores.length) {
+      h += '<div class="mgrgroup favg" data-group="1"><div class="ghead">' + icon('star') + '常用店家<span class="cnt">' + S.stores.length + '</span></div><div class="mlist">';
+      S.stores.forEach(function (st) {
+        h += st.saving
+          ? '<div class="mrow" data-name="' + esc(st.name) + '"><div class="info"><div class="nm">' + esc(st.name) + '</div><div class="sub"><span class="spinner inline"></span> 儲存中…</div></div></div>'
+          : row(st.name, st.itemCount + ' 項・' + esc(formatDate_(st.updatedAt)) + ' 更新', 'useStore', st.storeId, 'store', false);
+      });
+      h += '</div></div>';
+    }
+    if (past.length) {
+      h += '<div class="mgrgroup" data-group="1"><div class="ghead">' + icon('clock') + '歷史菜單<span class="cnt">' + past.length + '</span></div><div class="mlist">';
+      past.forEach(function (m) {
+        var busy = S.copyingMenu === m.menuId || S.favBusy === m.menuId;
+        h += row(m.store, '最近 ' + esc(formatDate_(m.cutoff)), 'copyMenu', m.menuId, 'menu', busy);
+      });
+      h += '</div></div>';
+    }
+    return h + '<p class="muted small nofound hidden" data-nofound="mgr">找不到這家店</p>';
+  }
+  /** 「⋯」選單（從下方彈出） */
+  function openMgrMore_(kind, id) {
+    var name = '', items = [];
+    if (kind === 'store') {
+      var st = S.stores.filter(function (x) { return x.storeId === id; })[0];
+      if (!st) return;
+      name = st.name;
+      items = [['editStore', 'edit', '編輯'], ['unfavStore', 'star', '移出常用店家']];
+    } else {
+      var m = S.menus.filter(function (x) { return x.menuId === id; })[0];
+      if (!m) return;
+      name = m.store;
+      items = [['editMenu', 'edit', '編輯'], ['histFav', 'star', '加入常用店家'], ['histHide', 'trash', '刪除', 'danger']];
+    }
+    showSheet('<div class="sheet"><button class="close" data-act="closeSheet" aria-label="關閉">' + icon('x') + '</button><h3>' + esc(name) + '</h3>' +
+      '<div class="actlist">' + items.map(function (a) {
+        return '<button class="' + (a[3] || '') + '" data-act="mgrDo" data-do="' + a[0] + '" data-id="' + esc(id) + '">' + icon(a[1]) + a[2] + '</button>';
+      }).join('') + '</div></div>');
+  }
+  /** 菜單管理搜尋：只隱藏不符合的行，整組都不符合就把那組藏起來 */
+  function filterMgr_(q) {
+    q = cleanText_(q).toLowerCase();
+    var shown = 0;
+    Array.prototype.forEach.call(document.querySelectorAll('[data-group]'), function (g) {
+      var n = 0;
+      Array.prototype.forEach.call(g.querySelectorAll('.mrow'), function (r) {
+        var ok = !q || String(r.getAttribute('data-name') || '').toLowerCase().indexOf(q) >= 0;
+        r.style.display = ok ? '' : 'none'; if (ok) n++;
+      });
+      g.style.display = n ? '' : 'none'; shown += n;
     });
-    if (past.length) h += '<div class="mgrhead">' + icon('clock') + '歷史菜單（' + past.length + '）</div>';
-    past.forEach(function (m) {
-      var busyFav = S.favBusy === m.menuId, busyCopy = S.copyingMenu === m.menuId;
-      h += '<div class="store-row mgr" data-name="' + esc(m.store) + '"><span class="avatar">' + icon('store', 'lg') + '</span><div class="info"><div class="nm">' + esc(m.store) + '</div>' +
-        '<div class="muted small">最近一次 ' + esc(formatDate_(m.cutoff)) + '</div>' +
-        '<div class="acts"><button class="btn primary sm" data-act="copyMenu" data-id="' + esc(m.menuId) + '"' + (S.copyingMenu ? ' disabled' : '') + '>' + (busyCopy ? '<span class="spinner inline"></span> ' : '') + '發布</button>' +
-        '<button class="btn sm" data-act="editMenu" data-id="' + esc(m.menuId) + '"' + (S.copyingMenu ? ' disabled' : '') + '>編輯</button>' +
-        '<button class="iconbtn" data-act="histFav" data-id="' + esc(m.menuId) + '"' + (busyFav ? ' disabled' : '') + ' aria-label="加入常用店家" title="加入常用店家">' +
-        (busyFav ? '<span class="spinner inline"></span>' : icon('star')) + '</button>' +
-        '<button class="iconbtn danger" data-act="histHide" data-id="' + esc(m.menuId) + '" aria-label="刪除" title="刪除">' + icon('trash') + '</button></div></div></div>';
-    });
-    h += '</div><p class="muted small nofound hidden" data-nofound="mgr">找不到這家店</p>';
-    if (past.length) h += '<p class="muted small">刪除歷史菜單只是從清單拿掉，訂單、統計和大家的點餐紀錄都會保留。</p>';
-    return h + '</div>';
+    var nf = document.querySelector('[data-nofound="mgr"]');
+    if (nf) nf.classList.toggle('hidden', shown > 0);
   }
 
   function storeEditorHtml(e) {
@@ -2057,6 +2089,13 @@
       case 'histFav': histFav(el.dataset.id); break;
       case 'histHide': histHide(el.dataset.id); break;
       case 'editMenu': editMenu(el.dataset.id); break;
+      case 'mgrMore': openMgrMore_(el.dataset.kind, el.dataset.id); break;
+      case 'mgrDo': {
+        var mdo = el.dataset.do, mid = el.dataset.id;
+        closeSheet();
+        ({ editStore: openStoreEditor, unfavStore: unfavStore, editMenu: editMenu, histFav: histFav, histHide: histHide })[mdo](mid);
+        break;
+      }
       case 'savePublishedStore': savePublishedStore(el.dataset.mode); break;
       case 'claimPaid': claimPaid(el.dataset.v === '1'); break;
       case 'confirmPay': confirmPay(el.dataset.uid, el.dataset.v === '1'); break;
@@ -2094,6 +2133,8 @@
     var t = ev.target;
     if (t.dataset.pubsearch) {
       filterPubChips_(t.dataset.pubsearch, t.value);
+    } else if (t.dataset.mgrsearch) {
+      filterMgr_(t.value);
     } else if (t.dataset.pfield && S.payEdit) {
       S.payEdit[t.dataset.pfield] = t.value;
     } else if (t.dataset.sfield && S.storeEdit) {

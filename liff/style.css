@@ -361,13 +361,30 @@ pre.calltext{white-space:pre-wrap;background:var(--muted);border:1px solid var(-
 .sk-btn{width:44px;height:44px;border-radius:14px;flex:none}
 .sk-col{flex:1;min-width:0}
 .sk-row,.sk-item{display:flex;align-items:center;gap:12px;padding:12px;margin-bottom:8px;background:#fff;border:1px solid var(--line);border-radius:var(--r-lg)}
-/* 菜單管理：常用店家／歷史菜單 分段，按鈕放在店名下面 */
-.mgrhead{display:flex;align-items:center;gap:6px;margin:16px 0 2px;font-size:13px;font-weight:800;color:var(--primary-strong);letter-spacing:.04em}
-.store-row.mgr{align-items:flex-start}
-.store-row .acts{display:flex;align-items:center;gap:6px;margin-top:8px;flex-wrap:wrap}
-.store-row .acts .iconbtn{width:38px;height:38px}
-.store-row .avatar.fav{background:#FEF3C7;color:#f59e0b}
-.store-row .avatar.fav svg{fill:currentColor}
+/* 菜單管理：精簡清單，一家一行，右邊「發布」＋「⋯」 */
+.mgrtop{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:4px 2px 12px}
+.mgrtop h2{margin:0;font-size:20px}
+.mgrtop p{margin:2px 0 0}
+.mgrsearch{margin-bottom:12px}
+.mgrgroup{margin-bottom:16px}
+.mgrgroup .ghead{display:flex;align-items:center;gap:6px;margin:0 4px 6px;font-size:13px;font-weight:800;color:var(--sub);letter-spacing:.04em}
+.mgrgroup .ghead .ic{width:15px;height:15px}
+.mgrgroup.favg .ghead .ic{color:#f59e0b;fill:#f59e0b}
+.mgrgroup .ghead .cnt{margin-left:2px;padding:0 7px;border-radius:999px;background:var(--muted);font-size:12px;line-height:18px}
+.mlist{background:var(--card);border:1px solid var(--line);border-radius:var(--r-lg);box-shadow:var(--sh-1);overflow:hidden}
+.mrow{display:flex;align-items:center;gap:4px;min-height:60px;padding:8px 6px 8px 16px}
+.mrow+.mrow{border-top:1px solid var(--line)}
+.mrow .info{flex:1;min-width:0}
+.mrow .nm{font-weight:700;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mrow .sub{font-size:13px;color:var(--sub);margin-top:2px}
+.mrow .pub{flex:none;background:var(--primary-soft);color:var(--primary-strong);border-color:transparent;font-weight:700;min-width:58px}
+.mrow .iconbtn{flex:none;width:40px;height:40px}
+/* 「⋯」彈出選單 */
+.actlist{display:flex;flex-direction:column;margin:8px -4px 0}
+.actlist button{display:flex;align-items:center;gap:12px;width:100%;min-height:52px;padding:0 12px;border:0;border-radius:var(--r-md);background:transparent;font-size:16px;font-weight:600;color:var(--text);text-align:left}
+.actlist button:active{background:var(--muted)}
+.actlist button .ic{color:var(--sub)}
+.actlist button.danger,.actlist button.danger .ic{color:var(--err)}
 .iconbtn.fav{color:#f59e0b}
 .iconbtn.fav svg{fill:currentColor}
 /* 帶入品項後捲到「核對品項」：避開上方固定的標題列和分頁，並閃一下綠框 */

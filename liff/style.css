@@ -361,10 +361,13 @@ pre.calltext{white-space:pre-wrap;background:var(--muted);border:1px solid var(-
 .sk-btn{width:44px;height:44px;border-radius:14px;flex:none}
 .sk-col{flex:1;min-width:0}
 .sk-row,.sk-item{display:flex;align-items:center;gap:12px;padding:12px;margin-bottom:8px;background:#fff;border:1px solid var(--line);border-radius:var(--r-lg)}
-/* 歷史菜單：店名（帶入）＋ ☆ 常用 ＋ 刪除 */
-.storechips .histrow{display:flex;align-items:center;gap:2px;width:100%;border-bottom:1px solid var(--line);padding:2px 0}
-.storechips .histrow:last-child{border-bottom:0}
-.histrow .grow{flex:1;min-width:0;justify-content:flex-start;text-align:left}
+/* 菜單管理：常用店家／歷史菜單 分段，按鈕放在店名下面 */
+.mgrhead{display:flex;align-items:center;gap:6px;margin:16px 0 2px;font-size:13px;font-weight:800;color:var(--primary-strong);letter-spacing:.04em}
+.store-row.mgr{align-items:flex-start}
+.store-row .acts{display:flex;align-items:center;gap:6px;margin-top:8px;flex-wrap:wrap}
+.store-row .acts .iconbtn{width:38px;height:38px}
+.store-row .avatar.fav{background:#FEF3C7;color:#f59e0b}
+.store-row .avatar.fav svg{fill:currentColor}
 .iconbtn.fav{color:#f59e0b}
 .iconbtn.fav svg{fill:currentColor}
 /* 帶入品項後捲到「核對品項」：避開上方固定的標題列和分頁，並閃一下綠框 */

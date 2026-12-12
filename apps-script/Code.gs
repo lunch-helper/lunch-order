@@ -23,7 +23,7 @@ var SHEET_MENUS = 'Menus';
 var SHEET_ORDERS = 'Orders';
 var SHEET_GROUPS = 'Groups';
 // storeNotes（店家注意事項）是後來加的欄位，舊的試算表會自動補上標題
-var MENU_HEADERS = ['menuId', 'createdAt', 'store', 'phone', 'cutoff', 'status', 'itemsJson', 'createdBy', 'note', 'storeNotes'];
+var MENU_HEADERS = ['menuId', 'createdAt', 'store', 'phone', 'cutoff', 'status', 'itemsJson', 'createdBy', 'note', 'storeNotes', 'hidden'];
 // claimedAt / confirmedAt 是後來加的欄位：舊試算表第一次用到時會自動補上標題，不用手動改
 // paidAmount（已確認收到的錢）是後來加的欄位，舊的試算表會自動補上標題
 var ORDER_HEADERS = ['menuId', 'userId', 'displayName', 'linesJson', 'amount', 'updatedAt', 'paid', 'claimedAt', 'confirmedAt', 'paidAmount'];
@@ -214,7 +214,8 @@ function rowToMenu_(r) {
   return {
     menuId: String(r.menuId), createdAt: Number(r.createdAt), store: String(r.store || ''),
     phone: String(r.phone || ''), cutoff: Number(r.cutoff), status: String(r.status || 'open'),
-    items: items, createdBy: String(r.createdBy || ''), note: String(r.note || ''), storeNotes: String(r.storeNotes || ''), _row: r._row
+    items: items, createdBy: String(r.createdBy || ''), note: String(r.note || ''), storeNotes: String(r.storeNotes || ''),
+    hidden: r.hidden === true || String(r.hidden).toUpperCase() === 'TRUE', _row: r._row
   };
 }
 
@@ -353,6 +354,7 @@ function handleApi_(req) {
       case 'publishMenu': return apiPublishMenu_(user, req);
       case 'closeMenu': return apiSetStatus_(req, 'closed');
       case 'reopenMenu': return apiSetStatus_(req, 'open');
+      case 'hideMenu': return apiHideMenu_(req);
       case 'getSummary': return apiGetSummary_(req);
       case 'setPaid': return apiSetPaid_(req);
       case 'listMenus': return apiListMenus_();
@@ -1057,13 +1059,25 @@ function apiSetPaid_(req) {
   });
 }
 
+/** 從發布頁「歷史菜單」隱藏（菜單和訂單都保留，統計、個人紀錄不受影響） */
+function apiHideMenu_(req) {
+  return withLock_(function () {
+    var m = menuById_(req.menuId, true);
+    if (!m || !req.menuId) throw new Error('找不到菜單');
+    var hidden = req.hidden !== false;
+    sheet_(SHEET_MENUS, MENU_HEADERS).getRange(m._row, MENU_HEADERS.indexOf('hidden') + 1).setValue(hidden ? true : '');
+    dropCache_(RECENT_MENUS_KEY_);
+    return apiListMenus_();
+  });
+}
+
 function apiListMenus_() {
   var now = Date.now();
   var menus = recentMenus_().slice().sort(function (a, b) { return b.createdAt - a.createdAt; }).slice(0, 15);
   return {
     ok: true,
     menus: menus.map(function (m) {
-      return { menuId: m.menuId, store: m.store, cutoff: m.cutoff, cutoffText: formatTime_(m.cutoff), open: menuIsOpen_(m, now) };
+      return { menuId: m.menuId, store: m.store, cutoff: m.cutoff, cutoffText: formatTime_(m.cutoff), open: menuIsOpen_(m, now), hidden: !!m.hidden };
     })
   };
 }

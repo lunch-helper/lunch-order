@@ -225,8 +225,12 @@
     },
     listMenus: function () {
       return { menus: state.menus.slice().sort(function (a, b) { return b.createdAt - a.createdAt; }).map(function (m) {
-        return { menuId: m.menuId, store: m.store, cutoff: m.cutoff, cutoffText: formatTime_(m.cutoff), open: menuIsOpen_(m, Date.now()) };
+        return { menuId: m.menuId, store: m.store, cutoff: m.cutoff, cutoffText: formatTime_(m.cutoff), open: menuIsOpen_(m, Date.now()), hidden: !!m.hidden };
       }) };
+    },
+    hideMenu: function (d) {
+      state.menus.forEach(function (m) { if (m.menuId === d.menuId) m.hidden = d.hidden !== false; });
+      return handlers.listMenus();
     },
     listGroups: function () { return { groups: state.groups }; },
     listStores: function () {

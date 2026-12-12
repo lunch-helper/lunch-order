@@ -8,7 +8,7 @@
   var $sheet = document.getElementById('sheet');
 
 
-  var APP_BUILD = '20261212-name';
+  var APP_BUILD = '20261212-hist';
   var pickerPending_ = false;
 
   /* ---------------- 除錯紀錄（給 iPhone 拍照問題用） ---------------- */
@@ -749,7 +749,8 @@
     });
     Object.keys(c).forEach(function (id) { if (!seen[id]) { delete c[id]; changed = true; } });
     if (changed) savePayImgCache_(c);
-    if (missing.length && !payImgLoading) {
+    // 收款圖片已經不顯示，不再下載
+    if (false && missing.length && !payImgLoading) {
       payImgLoading = true;
       api('getPayImages', { ids: missing, menuId: S.menu && S.menu.menuId }).then(function (r) {
         payImgLoading = false;
@@ -779,13 +780,11 @@
         (m.note ? '<button class="btn sm" data-act="copyNote" data-id="' + esc(m.payId) + '">複製備註</button>' : '') + '</div>' +
         (m.linePay ? '<button class="btn linepay block" data-act="openLinePay">' + icon('send') + '用 LINE Pay 轉帳</button>' +
           '<p class="muted small" style="margin:4px 0 0">' + (m.linePayName ? '打開後搜尋「<b>' + esc(m.linePayName) + '</b>」，' : '打開後選管理員，') + '輸入金額就能轉帳。</p>' : '') +
-        (m.image ? '<img class="payqr" data-act="zoom" data-id="' + esc(m.payId) + '" src="' + esc(m.image) + '" alt="' + esc(m.label) + ' 收款碼">' :
-          (m.hasImage ? '<div class="muted small"><span class="spinner inline"></span> 載入收款碼…</div>' : '')) +
         (m.note ? '<div class="paynote">' + esc(m.note) + '</div>' : '') + '</div>';
     }).join('');
   }
 
-  /** 我要付多少、收款碼、「我付了」按鈕。訂單有未送出的變更時不顯示 */
+  /** 我要付多少、收款方式、「我付了」按鈕。訂單有未送出的變更時不顯示 */
   function payCardHtml() {
     var o = S.myOrder;
     if (!o || S.dirty || !S.menu) return '';
@@ -1049,7 +1048,8 @@
 
   function itemsEditorHtml_(items, scope) {
     var sc = scope ? ' data-scope="' + scope + '"' : '';
-    var h = '<div class="card"><h2>' + (scope === 'store' ? icon('clipboard') + '品項' : '<span class="step">2</span>核對品項') + '（' + items.length + '）</h2>';
+    var h = '<div class="card"' + (scope ? '' : ' id="itemsCard"') + '><h2>' + (scope === 'store' ? icon('clipboard') + '品項' : '<span class="step">2</span>核對品項') + '（' + items.length + '）</h2>';
+    if (!scope && S.justApplied) h += '<div class="banner ok">' + icon('checkCircle') + '<span>已帶入 <b>' + S.justApplied.n + '</b> 個品項（' + esc(S.justApplied.src) + '），請核對品名和價格</span></div>';
     if (!items.length) h += '<p class="muted">還沒有品項。可以用 AI 辨識，或按下面按鈕手動新增。</p>';
     items.forEach(function (it, i) {
       h += '<div class="edit-item"><div class="r1">' +
@@ -1156,23 +1156,25 @@
       }
       return h;
     }
-    if (S.stores.length) {
-      h += foldCardHtml_('stores', icon('star') + '常用店家', S.stores.map(function (st) {
-        return '<button class="btn sm" data-act="useStore" data-id="' + esc(st.storeId) + '" data-name="' + esc(st.name) + '">' + esc(st.name) + ' <span class="muted small">' + st.itemCount + ' 項</span></button>';
-      }), '點一下就帶入那家的菜單，只要設定截止時間就能發布。');
-    }
-    // 複製之前的菜單：同一家店只列最近那一份
+    // 歷史菜單：同一家店只列最近那一份，隱藏（刪除）的不列
     var seenStore = {}, past = S.menus.filter(function (m) {
+      if (m.hidden) return false;
       var k = cleanText_(m.store).toLowerCase();
       if (seenStore[k]) return false;
       seenStore[k] = true; return true;
     });
     if (past.length) {
-      h += foldCardHtml_('past', icon('clipboard') + '複製之前的菜單', past.map(function (m) {
-        return '<button class="btn sm" data-act="copyMenu" data-id="' + esc(m.menuId) + '" data-name="' + esc(m.store) + '"' + (S.copyingMenu ? ' disabled' : '') + '>' +
+      h += foldCardHtml_('past', icon('clipboard') + '歷史菜單', past.map(function (m) {
+        var fav = findStoreByName_(m.store), busyFav = S.favBusy === m.menuId;
+        return '<div class="histrow" data-name="' + esc(m.store) + '">' +
+          '<button class="btn sm grow" data-act="copyMenu" data-id="' + esc(m.menuId) + '"' + (S.copyingMenu ? ' disabled' : '') + '>' +
           (S.copyingMenu === m.menuId ? '<span class="spinner inline"></span> ' : '') + esc(m.store) +
-          ' <span class="muted small">' + esc(formatDate_(m.cutoff)) + '</span></button>';
-      }), '帶入那份菜單的店名、電話、品項和價格，設定新的截止時間就能再開一次。');
+          ' <span class="muted small">' + esc(formatDate_(m.cutoff)) + '</span></button>' +
+          '<button class="iconbtn' + (fav ? ' fav' : '') + '" data-act="histFav" data-id="' + esc(m.menuId) + '"' + (busyFav ? ' disabled' : '') +
+          ' aria-label="' + (fav ? '移除常用店家' : '加入常用店家') + '" title="' + (fav ? '移除常用店家' : '加入常用店家') + '">' +
+          (busyFav ? '<span class="spinner inline"></span>' : icon('star')) + '</button>' +
+          '<button class="iconbtn danger" data-act="histHide" data-id="' + esc(m.menuId) + '" aria-label="刪除" title="刪除">' + icon('trash') + '</button></div>';
+      }), '點店名帶入那份菜單（店名、電話、品項和價格），設定新的截止時間就能再開一次。☆ 加入／移除常用店家，垃圾桶從清單刪除（訂單和統計都會保留）。');
     }
     h += '<div class="card"><h2><span class="step">1</span>拍菜單，讓 AI 辨識</h2>' +
       '<label class="dropzone" for="photoInput">' + icon('camera') + (S.photo ? '換一張照片' : '拍照或選照片') + '<small>拍清楚整張菜單，AI 會幫你整理品項和價格</small></label>' +
@@ -1196,7 +1198,7 @@
       '</select><p class="muted small">推播會用掉 LINE 免費額度，群組有幾個人就算幾則。不推播的話，可以用「分享」按鈕或在群組輸入「今日菜單」，都不用錢。' +
       (S.groups.length ? '' : '<br>（機器人還沒加入任何群組，或群組裡還沒人說過話。）') + '</p>' +
       '<div class="pubbar"><button class="btn primary block lg" data-act="publish"' + (S.publishing ? ' disabled' : '') + '>' + (S.publishing ? '<span class="spinner inline"></span> 發布中…' : icon('send') + '發布今日菜單') + '</button></div>' +
-      '<p class="muted small">只想先存菜單、還不發布？到上方「<a href="#" data-act="aview" data-v="stores">常用店家</a>」→「新增店家」→ 拍照讓 AI 辨識 → 儲存。之後在這頁點那家就能帶入。</p></div>';
+      '<p class="muted small">只想先存菜單、還不發布？到上方「<a href="#" data-act="aview" data-v="stores">常用店家</a>」→「新增店家」→ 拍照讓 AI 辨識 → 儲存。之後在常用店家按「發布」就能帶入。</p></div>';
     return h;
   }
 
@@ -1440,7 +1442,8 @@
       if (!S.draft.store && res.store) S.draft.store = res.store;
       if (!S.draft.phone && res.phone) S.draft.phone = res.phone;
       if (!cleanText_(S.draft.storeNotes) && res.notes) S.draft.storeNotes = res.notes;
-      saveAdminDraft(); render();
+      saveAdminDraft();
+      showApplied_((res.items || []).length, 'AI 辨識');
       toast('辨識到 ' + (res.items || []).length + ' 個品項，請核對價格');
     }).catch(function (e) { stopExtractProgress(); S.extractError = e.message; render(); toast('AI 辨識失敗，原因顯示在照片下方', 4000); });
   }
@@ -1475,22 +1478,27 @@
       S.sumMenuId = r.menu.menuId; S.sumPicked = true;
       try { localStorage.setItem(LAST_MENU_KEY, r.menu.menuId); } catch (e) {}
       syncMenuEntry_(); setMenu(r.menu, null); reloadMenus_();
-      S.draft = null; S.photo = null; persistPhoto_(); try { localStorage.removeItem('lunch_admin_draft'); } catch (e) {}
+      S.draft = null; S.justApplied = null; S.photo = null; persistPhoto_(); try { localStorage.removeItem('lunch_admin_draft'); } catch (e) {}
       loadDraft(); loadMenus(); render();
     }).catch(function (e) { S.publishing = false; render(); toast(e.message, 5000); });
   }
 
+  /**
+   * 用 LINE App 內建的分享畫面（line.me/R/share）選聊天室。
+   * 不用 shareTargetPicker：它在 iPhone 全螢幕 LIFF 裡叉叉會跑進狀態列，不選人就關不掉。
+   * 不在 LINE 裡（電腦瀏覽器）就改成複製文字。
+   */
+  function shareText_(text, copiedMsg) {
+    if (!MOCK && window.liff && liff.isInClient && liff.isInClient()) {
+      try { liff.openWindow({ url: 'https://line.me/R/share?text=' + encodeURIComponent(text), external: false }); return; } catch (e) {}
+    }
+    copyText(text);
+    toast(copiedMsg);
+  }
   function share() {
     var m = (S.adminView === 'summary' && S.sum && S.sum.menu) || S.published || S.menu;
     var text = '🍱 今日午餐：' + (m ? m.store : '') + '\n⏰ ' + (m ? m.cutoffText : '') + ' 截止\n👉 點這裡點餐：' + liffUrl(m && m.menuId);
-    if (!MOCK && window.liff && liff.isApiAvailable && liff.isApiAvailable('shareTargetPicker')) {
-      liff.shareTargetPicker([{ type: 'text', text: text }]).then(function (res) {
-        if (res) toast('已分享');
-      }).catch(function () { copyText(text); });
-    } else {
-      copyText(text);
-      toast('已複製點餐訊息，貼到 LINE 群組就好');
-    }
+    shareText_(text, '已複製點餐訊息，貼到 LINE 群組就好');
   }
 
   function closeMenu() {
@@ -1557,30 +1565,22 @@
   }
   function unpaidText() {
     var r = S.sum;
-    return buildUnpaidText_(r.menu, r.summary) + (r.summary.noneCount || r.summary.claimedCount ? '\n👉 到點餐頁「我的訂單」看收款碼，付完按「我付了」：' + liffUrl(r.menu && r.menu.menuId) : '');
+    return buildUnpaidText_(r.menu, r.summary) + (r.summary.noneCount || r.summary.claimedCount ? '\n👉 到點餐頁「我的訂單」看付款方式，付完按「我付了」：' + liffUrl(r.menu && r.menu.menuId) : '');
   }
   function shareUnpaid() {
-    var text = unpaidText();
-    if (!MOCK && window.liff && liff.isApiAvailable && liff.isApiAvailable('shareTargetPicker')) {
-      liff.shareTargetPicker([{ type: 'text', text: text }]).then(function (res) { if (res) toast('已分享'); })
-        .catch(function () { copyText(text); });
-    } else { copyText(text); toast('已複製未付名單，貼到 LINE 群組就好'); }
+    shareText_(unpaidText(), '已複製未付名單，貼到 LINE 群組就好');
   }
 
   /* ---------------- 管理：收款方式設定 ---------------- */
   function payAdminHtml() {
     var e = S.payEdit;
     if (e) {
-      var img = e.removeImage ? '' : e.image;
       return '<div class="card"><div class="row between"><h2 style="margin:0">' + (e.payId ? '編輯收款方式' : '新增收款方式') + '</h2>' +
         '<button class="btn sm" data-act="payBack">' + icon('arrowLeft') + '回列表</button></div>' +
         '<div class="label">名稱 *（大家會看到）</div><input class="txt" data-pfield="label" maxlength="20" value="' + esc(e.label) + '" placeholder="例如：LINE Pay、街口、玉山銀行">' +
         '<label class="drinkchk" style="margin-top:12px"><input type="checkbox" id="payLinePay"' + (e.linePay ? ' checked' : '') + '> 顯示 LINE Pay 轉帳按鈕</label>' +
         (e.linePay ? '<div class="label">同事要搜尋的名字</div><input class="txt" data-pfield="linePayName" maxlength="30" value="' + esc(e.linePayName) + '" placeholder="你在 LINE 上的名字">' +
           '<p class="muted small">同事按按鈕會打開 LINE Pay 的轉帳好友清單，搜尋這個名字找到你，再輸入金額轉帳。</p>' : '') +
-        '<div class="label">收款圖片（QR code）</div>' +
-        '<label class="dropzone" for="payImageInput">' + icon('camera') + (img ? '換一張圖片' : '選擇或拍攝圖片') + '<small>收款碼截圖，網頁會自動縮小</small></label>' +
-        (img ? '<img class="payqr" src="' + esc(img) + '" alt="預覽"><button class="btn ghost danger sm" data-act="payRemoveImage">' + icon('trash') + '移除圖片</button>' : '<p class="muted small">建議直接用 App 裡「收款碼」的截圖，網頁會自動縮小。只剩 QR code 最清楚。</p>') +
         '<div class="label">備註（選填，例如銀行帳號、轉帳說明）</div>' +
         '<textarea class="txt" data-pfield="note" rows="3" maxlength="300" placeholder="例如：玉山銀行 808\n帳號 0123-456-789012">' + esc(e.note) + '</textarea>' +
         '<button class="btn primary block" style="margin-top:12px" data-act="paySave"' + (S.payBusy ? ' disabled' : '') + '>' + (S.payBusy ? '<span class="spinner inline"></span> 儲存中…' : icon('save') + '儲存') + '</button>' +
@@ -1588,11 +1588,11 @@
     }
     var h = '<div class="card"><div class="row between"><h2 style="margin:0">' + icon('wallet') + '收款方式（' + (S.payMethods ? S.payMethods.length : 0) + '）</h2>' +
       '<button class="btn primary sm" data-act="payNew">' + icon('plus') + '新增</button></div>' +
-      '<p class="muted small">同事送出訂單後，會看到這裡設定的收款碼和「我付了」按鈕。圖片和備註會一直保留，每天不用重新設定。</p>';
+      '<p class="muted small">同事送出訂單後，會看到這裡設定的 LINE Pay 轉帳按鈕、備註和「我付了」按鈕。設定會一直保留，每天不用重新設定。</p>';
     if (S.payMethods === null) h += skeletonHtml_('list', 2);
-    else if (!S.payMethods.length) h += '<div class="empty"><div class="big">' + icon('card', 'xl') + '</div>還沒有收款方式<br><span class="small">新增 LINE Pay、街口或銀行轉帳的 QR code。</span></div>';
+    else if (!S.payMethods.length) h += '<div class="empty"><div class="big">' + icon('card', 'xl') + '</div>還沒有收款方式<br><span class="small">新增 LINE Pay 轉帳，或在備註寫銀行帳號。</span></div>';
     else S.payMethods.forEach(function (m) {
-      h += '<div class="store-row">' + (m.image ? '<img class="paythumb" src="' + esc(m.image) + '" alt="">' : '<div class="paythumb none">' + (m.hasImage ? '<span class="spinner inline"></span>' : icon('bank', 'lg')) + '</div>') +
+      h += '<div class="store-row"><div class="paythumb none">' + icon(m.linePay ? 'send' : 'bank', 'lg') + '</div>' +
         '<div class="info"><div class="nm">' + esc(m.label) + '</div>' +
         (m.linePay ? '<div class="muted small">LINE Pay 轉帳按鈕' + (m.linePayName ? '（搜尋「' + esc(m.linePayName) + '」）' : '') + '</div>' : '') + (m.note ? '<div class="muted small" style="white-space:pre-line">' + esc(m.note) + '</div>' : '') + '</div>' +
         '<button class="btn sm" data-act="payEdit" data-id="' + esc(m.payId) + '">編輯</button></div>';
@@ -1609,12 +1609,10 @@
   function savePayMethod() {
     var e = S.payEdit;
     if (!cleanText_(e.label)) return toast('請填名稱，例如 LINE Pay');
-    var hasImg = !e.removeImage && !!e.image;
-    if (!hasImg && !cleanText_(e.note) && !e.linePay) return toast('請上傳圖片、填寫備註（例如銀行帳號），或打開 LINE Pay 轉帳按鈕');
+    if (!cleanText_(e.note) && !e.linePay) return toast('請打開 LINE Pay 轉帳按鈕，或填寫備註（例如銀行帳號）');
     S.payBusy = true; render();
     api('savePayMethod', {
       payId: e.payId || undefined, label: e.label, note: e.note,
-      imageData: e.imageChanged && e.image ? e.image : undefined, removeImage: e.removeImage || undefined,
       linePay: !!e.linePay, linePayName: e.linePay ? cleanText_(e.linePayName) : ''
     }).then(function (r) {
       S.payBusy = false; setPayMethods_(r.methods); S.payEdit = null; render();
@@ -1718,7 +1716,8 @@
       h += '<div class="store-row"><span class="avatar">' + icon('store', 'lg') + '</span><div class="info"><div class="nm">' + esc(st.name) + '</div>' +
         '<div class="muted small">' + st.itemCount + ' 個品項' + (st.phone ? '・' + esc(st.phone) : '') + '・更新於 ' + esc(st.updatedText) + '</div></div>' +
         '<button class="btn primary sm" data-act="useStore" data-id="' + esc(st.storeId) + '">發布</button>' +
-        '<button class="btn sm" data-act="editStore" data-id="' + esc(st.storeId) + '">編輯</button></div>';
+        '<button class="btn sm" data-act="editStore" data-id="' + esc(st.storeId) + '">編輯</button>' +
+        '<button class="iconbtn fav" data-act="unfavStore" data-id="' + esc(st.storeId) + '" aria-label="移除常用店家" title="移除常用店家">' + icon('star') + '</button></div>';
     });
     h += '</div>';
     return h;
@@ -1755,6 +1754,18 @@
     return h;
   }
 
+  /** 帶入品項後：顯示「已帶入 N 個品項」，捲到「核對品項」並閃一下 */
+  function showApplied_(n, src) {
+    S.justApplied = { n: n, src: src };
+    render();
+    var c = document.getElementById('itemsCard');
+    if (!c) return;
+    // 等畫面排好再捲（LINE 內建瀏覽器重畫後馬上捲有時會失準）
+    setTimeout(function () {
+      try { c.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) { c.scrollIntoView(true); }
+      animOnce_(c, 'flashok');
+    }, 60);
+  }
   function useStore(storeId) {
     var st = S.stores.filter(function (x) { return x.storeId === storeId; })[0];
     if (!st) return toast('找不到這個店家');
@@ -1764,8 +1775,8 @@
     if (!d.cutoff || parseCutoff_(d.cutoff) <= Date.now()) d.cutoff = defaultCutoff();
     saveAdminDraft();
     S.published = null; S.storeEdit = null; S.adminView = 'publish';
-    render(); window.scrollTo(0, 0);
-    toast('已帶入「' + st.name + '」，設定截止時間後按發布');
+    showApplied_(d.items.length, '常用店家「' + st.name + '」');
+    toast('已帶入「' + st.name + '」，核對後設定截止時間再發布');
   }
 
   /* 複製之前的菜單：帶入店名、電話、備註、品項，設定新的截止時間就能再發布一次（舊菜單和訂單不受影響） */
@@ -1777,8 +1788,8 @@
     if (!d.cutoff || parseCutoff_(d.cutoff) <= Date.now()) d.cutoff = defaultCutoff();
     saveAdminDraft();
     S.published = null; S.publishedPush = null; S.publishedStore = null; S.storeEdit = null; S.adminView = 'publish';
-    render(); window.scrollTo(0, 0);
-    toast('已複製「' + m.store + '」的菜單，確認截止時間後按發布');
+    showApplied_(d.items.length, '歷史菜單「' + m.store + '」');
+    toast('已帶入「' + m.store + '」的菜單，核對後設定截止時間再發布');
   }
   function copyMenu(menuId) {
     if (!menuId || S.copyingMenu) return;
@@ -1853,6 +1864,53 @@
     busy_(api('deleteStore', { storeId: e.storeId })).then(function () {
       S.storeEdit = null; saveStoreEdit(); toast('已刪除'); loadStores();
     }).catch(function (err) { toast(err.message, 4000); });
+  }
+  /** 移除常用店家（列表上的 ★、歷史菜單上的 ★）：先從畫面拿掉，失敗再放回來 */
+  function unfavStore(storeId) {
+    var st = S.stores.filter(function (x) { return x.storeId === storeId; })[0];
+    if (!st || st.saving) return;
+    if (!confirm('把「' + st.name + '」移出常用店家？\n（發布過的菜單還會留在「歷史菜單」，之後可以再按 ☆ 加回來）')) return;
+    var before = S.stores.slice();
+    S.stores = S.stores.filter(function (x) { return x.storeId !== storeId; });
+    render();
+    api('deleteStore', { storeId: storeId }).then(function () { toast('已移出常用店家'); })
+      .catch(function (err) { S.stores = before; render(); toast('移除失敗：' + err.message, 4000); });
+  }
+  /** 歷史菜單的 ☆：還不是常用店家就存進去，已經是就移除 */
+  function histFav(menuId) {
+    var m = S.menus.filter(function (x) { return x.menuId === menuId; })[0];
+    if (!m || S.favBusy) return;
+    var fav = findStoreByName_(m.store);
+    if (fav) return unfavStore(fav.storeId);
+    S.favBusy = menuId; render();
+    var got = S.sum && S.sum.menu && S.sum.menu.menuId === menuId && S.sum.menu.items ? Promise.resolve({ menu: S.sum.menu }) : api('getSummary', { menuId: menuId });
+    got.then(function (r) {
+      var mm = r.menu;
+      if (!mm || !mm.items) throw new Error('找不到這份菜單');
+      return api('saveStore', { name: mm.store, phone: mm.phone, notes: mm.storeNotes || undefined, items: mm.items, mode: 'replace', keepPhoneIfEmpty: true });
+    }).then(function (r) {
+      S.favBusy = '';
+      if (r.stores) S.stores = r.stores; else loadStores();
+      render(); toast('已加入常用店家');
+    }).catch(function (err) { S.favBusy = ''; render(); toast('加入失敗：' + err.message, 4000); });
+  }
+  /** 歷史菜單的垃圾桶：從清單隱藏，菜單和訂單都保留 */
+  function histHide(menuId) {
+    var m = S.menus.filter(function (x) { return x.menuId === menuId; })[0];
+    if (!m) return;
+    if (!confirm('從歷史菜單刪除「' + m.store + '」？\n（訂單、統計和大家的點餐紀錄都會保留）')) return;
+    // 同一家店可能有好幾份舊菜單，一起隱藏，不然刪掉一份又冒出更舊的
+    var k = cleanText_(m.store).toLowerCase();
+    var ids = S.menus.filter(function (x) { return !x.hidden && cleanText_(x.store).toLowerCase() === k; }).map(function (x) { return x.menuId; });
+    ids.forEach(function (id) { S.menus.forEach(function (x) { if (x.menuId === id) x.hidden = true; }); });
+    render();
+    ids.reduce(function (p, id) { return p.then(function () { return api('hideMenu', { menuId: id }); }); }, Promise.resolve())
+      .then(function () { toast('已刪除'); })
+      .catch(function (err) {
+        ids.forEach(function (id) { S.menus.forEach(function (x) { if (x.menuId === id) x.hidden = false; }); });
+        render();
+        toast(/未知的動作/.test(err.message) ? '後端還是舊版，請先更新 Apps Script 並重新部署' : '刪除失敗：' + err.message, 5000);
+      });
   }
 
   /**
@@ -1947,7 +2005,7 @@
       case 'dbgClear': DBG = []; try { sessionStorage.removeItem(DBG_KEY); } catch (e) {} render(); break;
       case 'addItem': { var tg = editTarget_(el.dataset.scope); tg.items.push({ name: '', price: '', category: '', optionsText: '' }); tg.dirty = true; saveEditTarget_(el.dataset.scope); render(); break; }
       case 'delItem': { var tg2 = editTarget_(el.dataset.scope); tg2.items.splice(Number(el.dataset.i), 1); tg2.dirty = true; saveEditTarget_(el.dataset.scope); render(); break; }
-      case 'clearItems': if (confirm('清空全部品項？')) { var tg3 = editTarget_(el.dataset.scope); tg3.items = []; tg3.dirty = true; saveEditTarget_(el.dataset.scope); render(); } break;
+      case 'clearItems': if (confirm('清空全部品項？')) { var tg3 = editTarget_(el.dataset.scope); tg3.items = []; tg3.dirty = true; if (!el.dataset.scope) S.justApplied = null; saveEditTarget_(el.dataset.scope); render(); } break;
       case 'publish': publish(); break;
       case 'newDraft': S.published = null; S.publishedPush = null; S.publishedStore = null; render(); break;
       case 'useStore': useStore(el.dataset.id); break;
@@ -1961,6 +2019,9 @@
       case 'applyRecognized': applyRecognized(el.dataset.mode); break;
       case 'saveStore': saveStore(); break;
       case 'deleteStore': deleteStore(); break;
+      case 'unfavStore': unfavStore(el.dataset.id); break;
+      case 'histFav': histFav(el.dataset.id); break;
+      case 'histHide': histHide(el.dataset.id); break;
       case 'savePublishedStore': savePublishedStore(el.dataset.mode); break;
       case 'claimPaid': claimPaid(el.dataset.v === '1'); break;
       case 'confirmPay': confirmPay(el.dataset.uid, el.dataset.v === '1'); break;

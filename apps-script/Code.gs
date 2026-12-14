@@ -101,6 +101,7 @@ function authUser_(token) {
   var cacheKey = 'tok_' + hash;
   var hit = cache.get(cacheKey);
   if (hit) return JSON.parse(hit);
+  if (T_) T_.authFetch = true;
 
   var v = UrlFetchApp.fetch('https://api.line.me/oauth2/v2.1/verify?access_token=' + encodeURIComponent(token), { muteHttpExceptions: true });
   if (v.getResponseCode() !== 200) throw new Error('LINE 登入已過期，請關掉點餐頁重新開啟');
@@ -119,11 +120,84 @@ function authUser_(token) {
   return user;
 }
 
+/** 主管理員：指令碼屬性 ADMIN_USER_IDS 裡的人。只有主管理員能新增、移除管理員 */
 function adminIds_() {
   return prop_('ADMIN_USER_IDS', '').split(/[,\s，]+/).filter(function (s) { return s; });
 }
-function isAdmin_(userId) {
+function isOwner_(userId) {
   return !!userId && adminIds_().indexOf(userId) >= 0;
+}
+/** 第一位主管理員：舊的收款方式、沒記發布者的舊菜單都算他的 */
+function primaryOwner_() { return adminIds_()[0] || ''; }
+function isAdmin_(userId) {
+  return isOwner_(userId) || (!!userId && !!subAdmins_()[userId]);
+}
+
+/* ---------- 一般管理員（Admins 工作表）：主管理員在管理頁新增，除了管理管理員以外都能做 ---------- */
+var SHEET_ADMINS = 'Admins';
+var ADMIN_HEADERS = ['userId', 'name', 'addedAt', 'addedBy'];
+var ADMINS_KEY_ = 'admins_v1';
+function subAdmins_(fresh) {
+  var key = verKey_(ADMINS_KEY_);
+  if (!fresh) { var hit = cacheGetJson_(key); if (hit) return hit; }
+  var map = {};
+  readRows_(SHEET_ADMINS, ADMIN_HEADERS).forEach(function (r) {
+    if (r.userId) map[String(r.userId)] = { name: String(r.name || ''), addedAt: Number(r.addedAt) || 0, _row: r._row };
+  });
+  cachePutJson_(key, map, 600);
+  return map;
+}
+var USER_ID_RE_ = /^U[0-9a-f]{32}$/;
+/** 名字：有本名就「本名（LINE 名稱）」 */
+function personName_(userId, fallback) {
+  var mem = membersMap_()[userId];
+  var rn = mem ? mem.realName : '', ln = (mem && mem.lineName) || fallback || '';
+  if (rn && ln && !sameName_(rn, ln)) return rn + '（' + ln + '）';
+  return rn || ln;
+}
+/** 管理員名單＋可以加入的人（點過餐、填過本名的人） */
+function apiListAdmins_() {
+  var subs = subAdmins_(), owners = adminIds_(), taken = {};
+  owners.forEach(function (id) { taken[id] = true; });
+  var admins = owners.map(function (id) { return { userId: id, name: personName_(id) || '主管理員', owner: true }; });
+  Object.keys(subs).sort(function (a, b) { return subs[a].addedAt - subs[b].addedAt; }).forEach(function (id) {
+    if (taken[id]) return;
+    taken[id] = true;
+    admins.push({ userId: id, name: personName_(id, subs[id].name) || '（還沒點過餐）', owner: false, addedAt: subs[id].addedAt });
+  });
+  var seen = {}, candidates = [];
+  var add = function (id, name, at) {
+    if (!id || taken[id] || seen[id]) return;
+    seen[id] = true;
+    candidates.push({ userId: id, name: personName_(id, name) || name || id, at: at || 0 });
+  };
+  readTailRows_(SHEET_ORDERS, ORDER_HEADERS, 500).reverse().forEach(function (r) { add(String(r.userId), String(r.displayName || ''), Number(r.updatedAt)); });
+  var mem = membersMap_();
+  Object.keys(mem).forEach(function (id) { add(id, mem[id].lineName, 0); });
+  return { ok: true, admins: admins, candidates: candidates.slice(0, 100) };
+}
+function apiAddAdmin_(user, req) {
+  var id = String(req.userId || '').trim();
+  if (!USER_ID_RE_.test(id)) throw new Error('ID 格式不對：要是 U 開頭、後面 32 個英數字（在點餐頁最下面「我的 ID」複製）');
+  return withLock_(function () {
+    if (isOwner_(id)) throw new Error('他已經是主管理員了');
+    var map = subAdmins_(true);
+    if (map[id]) throw new Error('他已經是管理員了');
+    sheet_(SHEET_ADMINS, ADMIN_HEADERS).appendRow([id, cleanText_(req.name, 60), Date.now(), user.userId]);
+    dropCache_(ADMINS_KEY_);
+    return apiListAdmins_();
+  });
+}
+function apiRemoveAdmin_(req) {
+  var id = String(req.userId || '');
+  return withLock_(function () {
+    if (isOwner_(id)) throw new Error('主管理員不能在這裡移除（要改 Apps Script 的 ADMIN_USER_IDS）');
+    var map = subAdmins_(true);
+    if (!map[id]) throw new Error('他已經不是管理員了');
+    sheet_(SHEET_ADMINS, ADMIN_HEADERS).deleteRow(map[id]._row);
+    dropCache_(ADMINS_KEY_);
+    return apiListAdmins_();
+  });
 }
 
 /**
@@ -139,12 +213,13 @@ function isGroupMember_(groupId, userId) {
   if (hit) return hit === '1';
   var token = prop_('LINE_CHANNEL_ACCESS_TOKEN', '');
   if (!token) return false;
-  var code = 0;
+  var code = 0, tg = Date.now();
   try {
     code = UrlFetchApp.fetch('https://api.line.me/v2/bot/group/' + encodeURIComponent(groupId) + '/member/' + encodeURIComponent(userId), {
       headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true
     }).getResponseCode();
   } catch (e) { return false; }
+  tMark_('查群組成員', tg);
   if (code === 200) { cache.put(key, '1', 21600); return true; }
   if (code === 400 || code === 403 || code === 404) cache.put(key, '0', 600);
   return false;
@@ -217,9 +292,20 @@ function verKey_(key) {
   return key + '@' + (v || '0');
 }
 
+/* ---- 計時：管理員的回應會附上各步驟花了多久（_t），網頁最下面看得到 ---- */
+var T_ = null;
+function tMark_(label, since) {
+  if (!T_) return;
+  var ms = Date.now() - since;
+  for (var i = 0; i < T_.steps.length; i++) if (T_.steps[i][0] === label) { T_.steps[i][1] += ms; return; }
+  T_.steps.push([label, ms]);
+}
+
 function readRows_(name, headers) {
+  var t = Date.now();
   var sh = sheet_(name, headers);
   var values = sh.getDataRange().getValues();
+  tMark_('讀 ' + name, t);
   var rows = [];
   for (var r = 1; r < values.length; r++) {
     var obj = { _row: r + 1 };
@@ -231,11 +317,13 @@ function readRows_(name, headers) {
 
 /** 只讀工作表最後 n 列（新的資料都在最後面），試算表越用越大也不會變慢 */
 function readTailRows_(name, headers, n) {
+  var t = Date.now();
   var sh = sheet_(name, headers);
   var last = sh.getLastRow();
-  if (last < 2) return [];
+  if (last < 2) { tMark_('讀 ' + name, t); return []; }
   var start = Math.max(2, last - n + 1);
   var values = sh.getRange(start, 1, last - start + 1, headers.length).getValues();
+  tMark_('讀 ' + name, t);
   return values.map(function (v, i) {
     var obj = { _row: start + i };
     for (var c = 0; c < headers.length; c++) obj[headers[c]] = v[c];
@@ -345,8 +433,9 @@ function ordersForMenus_(menuIds) {
 }
 
 function withLock_(fn) {
-  var lock = LockService.getScriptLock();
+  var lock = LockService.getScriptLock(), t = Date.now();
   lock.waitLock(15000);
+  tMark_('等其他人', t);
   try { return fn(); } finally { lock.releaseLock(); }
 }
 
@@ -355,32 +444,70 @@ function publicMenu_(m, now) {
   return {
     menuId: m.menuId, store: m.store, phone: m.phone, cutoff: m.cutoff,
     cutoffText: formatTime_(m.cutoff), status: m.status, open: menuIsOpen_(m, now),
-    items: m.items, note: m.note, storeNotes: m.storeNotes || '', groupId: m.groupId || ''
+    items: m.items, note: m.note, storeNotes: m.storeNotes || '', groupId: m.groupId || '',
+    payOwner: payOwnerOf_(m), payOwnerName: personName_(payOwnerOf_(m)) || '管理員'
   };
 }
+/** 誰收這份菜單的錢：發布的人（舊菜單沒記就算第一位主管理員） */
+function payOwnerOf_(m) { return (m && m.createdBy) || primaryOwner_(); }
 
 /* ------------------------------------------------------------------ */
 /* LIFF API                                                            */
 /* ------------------------------------------------------------------ */
 
+/**
+ * 定時喊醒：Apps Script 閒置一陣子再被呼叫會比較慢（冷啟動），也順便把常用資料放回快取。
+ * 在 Apps Script 編輯器選 setupKeepWarm 按「執行」一次（要按授權），之後每 5 分鐘自動跑。
+ */
+function keepWarm() {
+  recentMenus_();
+  payMetas_();
+  membersMap_();
+  subAdmins_();
+}
+function setupKeepWarm() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'keepWarm') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('keepWarm').timeBased().everyMinutes(5).create();
+  keepWarm();
+  Logger.log('已設定：每 5 分鐘自動喊醒一次');
+}
+
 function handleApi_(req) {
   try {
     var action = String(req.action || '');
     if (action === 'ping') return { ok: true, now: Date.now() };
+    T_ = { t0: Date.now(), steps: [] };
+    var ta = Date.now();
     var user = authUser_(req.accessToken);
+    tMark_(T_.authFetch ? '登入（問 LINE）' : '登入', ta);
     var admin = isAdmin_(user.userId);
+    var res = handleAction_(action, user, admin, req);
+    if (admin && res && res.ok) {
+      res._t = { total: Date.now() - T_.t0, steps: T_.steps };
+      res.isOwner = isOwner_(user.userId);
+    }
+    return res;
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  } finally {
+    T_ = null;
+  }
+}
 
+function handleAction_(action, user, admin, req) {
     switch (action) {
-      case 'me': return { ok: true, user: user, isAdmin: admin };
+      case 'me': return { ok: true, user: user, isAdmin: admin, isOwner: isOwner_(user.userId) };
       case 'getMenu': return apiGetMenu_(user, admin, req);
       case 'bootstrap': return apiBootstrap_(user, admin, req);
       case 'saveOrder': return apiSaveOrder_(user, req);
       case 'cancelOrder': return apiCancelOrder_(user, req);
       case 'setRealName': return apiSetRealName_(user, req);
       case 'myHistory': return apiMyHistory_(user);
-      // 收款資訊（銀行帳號、QR code）只給管理員和有點餐的人
-      case 'getPayInfo': return canSeePay_(user, admin, req) ? apiGetPayInfo_(req) : { ok: true, methods: [] };
-      case 'getPayImages': return canSeePay_(user, admin, req) ? apiGetPayImages_(req) : { ok: true, images: [] };
+      // 收款資訊（銀行帳號、QR code）：自己的，和自己有點餐的菜單的發布者的
+      case 'getPayInfo': return apiGetPayInfo_(user, admin, req);
+      case 'getPayImages': return apiGetPayImages_(user, admin, req);
       case 'claimPaid': return apiClaimPaid_(user, req);
     }
     if (!admin) throw new Error('只有管理員可以使用這個功能');
@@ -395,16 +522,20 @@ function handleApi_(req) {
       case 'listMenus': return apiListMenus_();
       case 'listGroups': return apiListGroups_();
       case 'pushMenu': return apiPushMenu_(req);
-      case 'savePayMethod': return apiSavePayMethod_(req);
-      case 'deletePayMethod': return apiDeletePayMethod_(req);
+      case 'savePayMethod': return apiSavePayMethod_(user, req);
+      case 'deletePayMethod': return apiDeletePayMethod_(user, req);
       case 'listStores': return apiListStores_();
       case 'saveStore': return apiSaveStore_(req);
       case 'deleteStore': return apiDeleteStore_(req);
+      case 'updateMenu': return apiUpdateMenu_(req);
+    }
+    if (!isOwner_(user.userId)) throw new Error('只有主管理員可以管理管理員');
+    switch (action) {
+      case 'listAdmins': return apiListAdmins_();
+      case 'addAdmin': return apiAddAdmin_(user, req);
+      case 'removeAdmin': return apiRemoveAdmin_(req);
     }
     throw new Error('未知的動作：' + action);
-  } catch (err) {
-    return { ok: false, error: String((err && err.message) || err) };
-  }
 }
 
 /**
@@ -451,7 +582,7 @@ function apiBootstrap_(user, admin, req) {
   var r = apiGetMenu_(user, admin, req);
   var hasOrder = r.menus.some(function (x) { return !!x.myOrder; });
   // lazyPayImages：新版網頁只要名稱、備註和圖片的更新時間，圖片另外用 getPayImages 拿（手機有記住就不用再下載）
-  if (hasOrder || admin) r.payMethods = req && req.lazyPayImages ? payMetas_() : allPayMethods_().map(publicPay_);
+  if (hasOrder || admin) r.payMethods = visiblePays_(user, admin, r, req && req.lazyPayImages);
   if (admin) {
     r.admin = { menus: apiListMenus_().menus, stores: apiListStores_().stores, groups: apiListGroups_().groups };
   }
@@ -462,9 +593,17 @@ function apiBootstrap_(user, admin, req) {
  * 能不能看收款資訊：管理員，或在點餐頁列出的菜單（跟 bootstrap 同一套，含 req.menuId 指定的那份）有訂單的人。
  * 只拿到點餐連結、沒有點餐的人看不到銀行帳號和收款碼。
  */
-function canSeePay_(user, admin, req) {
-  if (admin) return true;
-  return apiGetMenu_(user, admin, req).menus.some(function (x) { return !!x.myOrder; });
+/** 看得到誰的收款方式：管理員看得到自己的；有點餐的菜單，看得到發布者的 */
+function payOwnersFor_(user, admin, menuList) {
+  var owners = {};
+  if (admin) owners[user.userId] = true;
+  (menuList.menus || []).forEach(function (x) { if (x.myOrder && x.menu) owners[x.menu.payOwner] = true; });
+  return owners;
+}
+function visiblePays_(user, admin, menuList, lazy) {
+  var owners = payOwnersFor_(user, admin, menuList);
+  var list = lazy ? payMetas_() : allPayMethods_().map(publicPay_);
+  return list.filter(function (m) { return owners[m.ownerId || primaryOwner_()]; });
 }
 
 function apiSaveOrder_(user, req) {
@@ -501,13 +640,13 @@ function apiSaveOrder_(user, req) {
 /* ---------- 本名（Members 工作表）：讓管理員認得出是誰，統計頁顯示「本名（LINE 名稱）」 ---------- */
 var SHEET_MEMBERS = 'Members';
 var MEMBER_HEADERS = ['userId', 'realName', 'lineName', 'updatedAt'];
-var MEMBERS_KEY_ = 'members_v1';
+var MEMBERS_KEY_ = 'members_v2';
 function membersMap_(fresh) {
   var key = verKey_(MEMBERS_KEY_);
   if (!fresh) { var hit = cacheGetJson_(key); if (hit) return hit; }
   var map = {};
   readRows_(SHEET_MEMBERS, MEMBER_HEADERS).forEach(function (r) {
-    if (r.userId) map[String(r.userId)] = { realName: String(r.realName || ''), _row: r._row };
+    if (r.userId) map[String(r.userId)] = { realName: String(r.realName || ''), lineName: String(r.lineName || ''), _row: r._row };
   });
   cachePutJson_(key, map, 600);
   return map;
@@ -1038,6 +1177,14 @@ function apiPublishMenu_(user, req) {
     groupId: req.groupId ? String(req.groupId) : ''
   };
   if (menu.groupId && !knownGroup_(menu.groupId)) throw new Error('找不到這個群組，請重新整理後再選一次');
+  // 記下發布者的 LINE 名稱，付款卡才能寫「請直接付給 誰」
+  if (!membersMap_()[user.userId]) {
+    withLock_(function () {
+      if (membersMap_(true)[user.userId]) return;
+      sheet_(SHEET_MEMBERS, MEMBER_HEADERS).appendRow([user.userId, '', user.name, Date.now()]);
+      dropCache_(MEMBERS_KEY_);
+    });
+  }
   withLock_(function () {
     sheet_(SHEET_MENUS, MENU_HEADERS).appendRow([
       menu.menuId, menu.createdAt, menu.store, menu.phone, menu.cutoff, menu.status,
@@ -1122,6 +1269,30 @@ function apiHideMenu_(req) {
     sheet_(SHEET_MENUS, MENU_HEADERS).getRange(m._row, MENU_HEADERS.indexOf('hidden') + 1).setValue(hidden ? true : '');
     dropCache_(RECENT_MENUS_KEY_);
     return apiListMenus_();
+  });
+}
+
+/** 修改歷史菜單（已截止的）：店名、電話、注意事項、品項。訂單自己記了品名和單價，不受影響 */
+function apiUpdateMenu_(req) {
+  var items = normalizeItems_(req.items);
+  if (!items.length) throw new Error('菜單至少要有一個品項');
+  if (items.length > 200) throw new Error('品項太多了（最多 200 個）');
+  var store = cleanText_(req.store, 40);
+  if (!store) throw new Error('請填店名');
+  return withLock_(function () {
+    var m = menuById_(req.menuId, true);
+    if (!m || !req.menuId) throw new Error('找不到菜單');
+    if (menuIsOpen_(m, Date.now())) throw new Error('這份菜單還在開放點餐，不能在這裡修改');
+    var sh = sheet_(SHEET_MENUS, MENU_HEADERS);
+    var set = function (col, v) { sh.getRange(m._row, MENU_HEADERS.indexOf(col) + 1).setValue(v); };
+    set('store', store);
+    set('phone', cleanText_(req.phone, 30));
+    set('itemsJson', JSON.stringify(items));
+    set('storeNotes', cleanNotes_(req.storeNotes, 300));
+    dropCache_(RECENT_MENUS_KEY_);
+    var r = apiListMenus_();
+    r.menuId = m.menuId;
+    return r;
   });
 }
 
@@ -1522,7 +1693,8 @@ function apiDeleteStore_(req) {
 
 var SHEET_PAYS = 'Payments';
 // linePay、linePayName 是後來加的欄位，放在最後面，舊的試算表會自動補上標題
-var PAY_HEADERS = ['payId', 'label', 'note', 'createdAt', 'updatedAt', 'img1', 'img2', 'img3', 'linePay', 'linePayName'];
+// ownerId：誰的收款方式（空白 = 第一位主管理員，舊資料都是）
+var PAY_HEADERS = ['payId', 'label', 'note', 'createdAt', 'updatedAt', 'img1', 'img2', 'img3', 'linePay', 'linePayName', 'ownerId'];
 
 function payImageFromRow_(r) {
   var out = '';
@@ -1539,41 +1711,47 @@ function allPayMethods_() {
     return {
       payId: String(r.payId), label: String(r.label || ''), note: String(r.note || ''), image: payImageFromRow_(r),
       linePay: r.linePay === true || String(r.linePay || '').toUpperCase() === 'Y' || String(r.linePay || '').toUpperCase() === 'TRUE',
-      linePayName: String(r.linePayName || ''),
+      linePayName: String(r.linePayName || ''), ownerId: String(r.ownerId || '') || primaryOwner_(),
       createdAt: Number(r.createdAt) || 0, updatedAt: Number(r.updatedAt) || 0, _row: r._row
     };
   }).sort(function (a, b) { return a.createdAt - b.createdAt; });
 }
 
 function publicPay_(m) {
-  return { payId: m.payId, label: m.label, note: m.note, image: m.image, linePay: m.linePay, linePayName: m.linePayName, updatedAt: m.updatedAt };
+  return { payId: m.payId, label: m.label, note: m.note, image: m.image, linePay: m.linePay, linePayName: m.linePayName, updatedAt: m.updatedAt, ownerId: m.ownerId };
 }
 
-function apiGetPayInfo_(req) {
-  return { ok: true, methods: req && req.lazyPayImages ? payMetas_() : allPayMethods_().map(publicPay_) };
+function apiGetPayInfo_(user, admin, req) {
+  var r = apiGetMenu_(user, admin, req);
+  return { ok: true, methods: visiblePays_(user, admin, r, req && req.lazyPayImages) };
+}
+/** 自己的收款方式（管理頁用） */
+function myPays_(user) {
+  return allPayMethods_().filter(function (m) { return m.ownerId === user.userId; }).map(publicPay_);
 }
 
 /**
  * 收款方式的「不含圖片」清單：hasImage 表示有沒有圖，updatedAt 用來判斷手機裡記住的圖片是不是最新的。
  * 很小，記在快取 6 小時；新增、修改、刪除收款方式時清掉。
  */
-var PAYS_KEY_ = 'pays_meta_v2'; // v2：多了 linePay、linePayName
+var PAYS_KEY_ = 'pays_meta_v3'; // v3：多了 ownerId
 function payMetas_() {
   var key = verKey_(PAYS_KEY_);
   var hit = cacheGetJson_(key);
   if (hit) return hit;
   var list = allPayMethods_().map(function (m) {
-    return { payId: m.payId, label: m.label, note: m.note, hasImage: !!m.image, linePay: m.linePay, linePayName: m.linePayName, updatedAt: m.updatedAt };
+    return { payId: m.payId, label: m.label, note: m.note, hasImage: !!m.image, linePay: m.linePay, linePayName: m.linePayName, updatedAt: m.updatedAt, ownerId: m.ownerId };
   });
   cachePutJson_(key, list, 21600);
   return list;
 }
 
 /** 收款圖片。req.ids：要哪幾個收款方式的圖片（最多 PAY_MAX_METHODS 個） */
-function apiGetPayImages_(req) {
+function apiGetPayImages_(user, admin, req) {
   var want = {};
-  (Array.isArray(req.ids) ? req.ids : []).slice(0, PAY_MAX_METHODS).forEach(function (id) { want[String(id)] = true; });
-  var images = allPayMethods_().filter(function (m) { return want[m.payId] && m.image; }).map(function (m) {
+  (Array.isArray(req.ids) ? req.ids : []).slice(0, PAY_MAX_METHODS * 3).forEach(function (id) { want[String(id)] = true; });
+  var owners = payOwnersFor_(user, admin, apiGetMenu_(user, admin, req));
+  var images = allPayMethods_().filter(function (m) { return want[m.payId] && m.image && owners[m.ownerId]; }).map(function (m) {
     return { payId: m.payId, updatedAt: m.updatedAt, image: m.image };
   });
   return { ok: true, images: images };
@@ -1592,11 +1770,12 @@ function payImageCells_(dataUrl) {
  * 修改時沒給 imageData 就保留原本的圖片；沒給 linePay（舊版網頁）就保留原本的 LINE Pay 設定。
  * 至少要有圖片、備註或 LINE Pay 轉帳按鈕其中一個。
  */
-function apiSavePayMethod_(req) {
+function apiSavePayMethod_(user, req) {
   var info = cleanPayInput_(req);
   var newImage = req.imageData ? validatePayImage_(req.imageData) : '';
   return withLock_(function () {
-    var list = allPayMethods_();
+    // 每個管理員各管各的：只看得到、改得到自己的
+    var list = allPayMethods_().filter(function (m) { return m.ownerId === user.userId; });
     var target = null;
     if (req.payId) {
       target = list.filter(function (m) { return m.payId === String(req.payId); })[0];
@@ -1612,25 +1791,25 @@ function apiSavePayMethod_(req) {
     var sh = sheet_(SHEET_PAYS, PAY_HEADERS);
     var cells = payImageCells_(image);
     if (target) {
-      var row = [target.payId, info.label, info.note, target.createdAt || now, now].concat(cells, [linePay ? 'Y' : '', linePayName]);
+      var row = [target.payId, info.label, info.note, target.createdAt || now, now].concat(cells, [linePay ? 'Y' : '', linePayName, user.userId]);
       sh.getRange(target._row, 1, 1, row.length).setValues([row]);
       dropCache_(PAYS_KEY_);
-      return { ok: true, methods: allPayMethods_().map(publicPay_) };
+      return { ok: true, methods: myPays_(user), mine: true };
     }
     var id = 'p' + now.toString(36) + Math.floor(Math.random() * 1296).toString(36);
-    sh.appendRow([id, info.label, info.note, now, now].concat(cells, [linePay ? 'Y' : '', linePayName]));
+    sh.appendRow([id, info.label, info.note, now, now].concat(cells, [linePay ? 'Y' : '', linePayName, user.userId]));
     dropCache_(PAYS_KEY_);
-    return { ok: true, methods: allPayMethods_().map(publicPay_) };
+    return { ok: true, methods: myPays_(user), mine: true };
   });
 }
 
-function apiDeletePayMethod_(req) {
+function apiDeletePayMethod_(user, req) {
   return withLock_(function () {
-    var m = allPayMethods_().filter(function (x) { return x.payId === String(req.payId); })[0];
+    var m = allPayMethods_().filter(function (x) { return x.payId === String(req.payId) && x.ownerId === user.userId; })[0];
     if (!m) throw new Error('找不到這個收款方式');
     sheet_(SHEET_PAYS, PAY_HEADERS).deleteRow(m._row);
     dropCache_(PAYS_KEY_);
-    return { ok: true, methods: allPayMethods_().map(publicPay_) };
+    return { ok: true, methods: myPays_(user), mine: true };
   });
 }
 

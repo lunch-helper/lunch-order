@@ -241,7 +241,7 @@ test('收款方式：LINE Pay 轉帳按鈕（只開按鈕不用圖片、舊版�
   assert.ok(r.ok, r.error);
   const lp = r.methods.find(m => m.label === 'LINE Pay');
   assert.strictEqual(lp.linePay, true); assert.strictEqual(lp.linePayName, '小林');
-  assert.deepStrictEqual(gas.sheets.Payments.data[0].slice(8), ['linePay', 'linePayName'], '舊試算表自動補標題');
+  assert.deepStrictEqual(gas.sheets.Payments.data[0].slice(8), ['linePay', 'linePayName', 'ownerId'], '舊試算表自動補標題');
   // 有點餐的同事開頁（不含圖片的清單）也拿得到
   const mm = api('tokAdmin', 'publishMenu', { store: '店', cutoff: future(), items: [{ name: '飯', price: 100 }] }).menu;
   api('tokA', 'saveOrder', { menuId: mm.menuId, lines: [{ itemId: 'i1', qty: 1 }] });

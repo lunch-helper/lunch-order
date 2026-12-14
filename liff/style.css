@@ -401,3 +401,7 @@ pre.calltext{white-space:pre-wrap;background:var(--muted);border:1px solid var(-
 
 /* ¼uÂ®¦±½u¡G¤ä´© linear() ªºÂsÄı¾¹¤~¥Î¡A¤£¤ä´©´Nºû«ù¤W­±ªº¤@¯ë¦±½u */
 @supports (animation-timing-function:linear(0,1)){:root{--spring-soft:linear(0,0.046,0.152,0.282,0.414,0.537,0.644,0.733,0.805,0.861,0.904,0.936,0.959,0.975,0.986,0.994,0.998,1.001,1.002,1.003,1.003,1.003,1.002,1.002,1.002,1.001,1.001,1.001,1.001,1,1);--spring-pop:linear(0,0.048,0.165,0.316,0.476,0.626,0.757,0.864,0.945,1.003,1.039,1.06,1.068,1.067,1.06,1.05,1.039,1.029,1.019,1.012,1.005,1.001,0.998,0.996,0.995,0.995,0.996,0.996,0.997,0.998,1)}}
+
+/* ç®¡ç†é äº”å€‹åˆ†é ï¼ˆä¸»ç®¡ç†å“¡å¤šä¸€å€‹ã€Œç®¡ç†å“¡ã€ï¼‰ï¼šå­—å°ä¸€é»æ‰å¡å¾—ä¸‹ */
+.seg.seg5 button{font-size:13px;padding:8px 2px;letter-spacing:-.2px}
+.perflog{white-space:pre-wrap;word-break:break-all;font-size:12px;line-height:1.5;background:#F8FAFC;border:1px solid var(--line);border-radius:10px;padding:10px;max-height:46vh;overflow:auto;margin:8px 0 12px}

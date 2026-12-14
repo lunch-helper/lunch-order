@@ -46,6 +46,7 @@
       storeNotes: '本店飲品使用台灣鮮乳\n杏仁凍含牛奶，對乳製品過敏請注意\n可自備環保杯折 5 元'
     }],
     orders: [],
+    admins: [{ userId: 'Umockhua000000000000000000000000', name: '林阿華（阿華）', addedAt: now - 86400e3 * 5 }],
     groups: [{ groupId: 'Cmockgroup1', name: '資訊部午餐群', lastSeen: now }],
     stores: [
       { storeId: 's1', name: '好味便當', phone: '02-2345-6789', items: sampleItems, createdAt: now - 86400e3 * 3, updatedAt: now - 86400e3 * 2 },
@@ -74,9 +75,14 @@
     return c.toDataURL('image/png');
   }
   state.pays = [
-    { payId: 'p1', label: 'LINE Pay', note: '', linePay: true, linePayName: '王小明', image: fakeQr('#06a13d', 7), createdAt: 1765000000000, updatedAt: 1765000000000 },
-    { payId: 'p2', label: '玉山銀行轉帳', note: '玉山銀行 808\n帳號 0123-456-789012', image: '', createdAt: 1765000100000, updatedAt: 1765000100000 }
+    { payId: 'p1', label: 'LINE Pay', note: '', linePay: true, linePayName: '王小明', image: fakeQr('#06a13d', 7), createdAt: 1765000000000, updatedAt: 1765000000000, ownerId: me.userId },
+    { payId: 'p2', label: '玉山銀行轉帳', note: '玉山銀行 808\n帳號 0123-456-789012', image: '', createdAt: 1765000100000, updatedAt: 1765000100000, ownerId: me.userId }
   ];
+  // ?payother=1：茶湯會改成阿華發布（他沒設定收款方式），看付款卡「請直接付給」
+  if (/[?&]payother=1/.test(location.search)) state.menus[1].createdBy = 'Umockhua000000000000000000000000';
+  // 已截止的舊菜單（歷史菜單「編輯」用）
+  state.menus.push({ menuId: 'mold', createdAt: now - 86400e3 * 2, store: '巷口滷味', phone: '02-2777-1234', cutoff: now - 86400e3 * 2 + 3600e3, status: 'closed',
+    items: normalizeItems_([{ name: '豆干', price: 15 }, { name: '海帶', price: 15 }, { name: '王子麵', price: 20 }]), note: '' });
   addOrder('U1', '小美', [{ itemId: 'i1', qty: 1, note: '不要香菜' }, { itemId: 'i10', option: '微糖', qty: 1 }], false, 3000e3);
   addOrder('U2', '阿明', [{ itemId: 'i2', qty: 1, note: '少飯' }, { itemId: 'i2', qty: 1 }, { itemId: 'i8', qty: 1 }], false, 2500e3, now - 900e3);
   addOrder('U3', '王經理', [{ itemId: 'i6', option: '大碗', qty: 1, note: '不要辣' }], true, 2000e3);
@@ -93,8 +99,10 @@
   }
   function cur() { return state.menus.slice().sort(function (a, b) { return b.createdAt - a.createdAt; })[0] || null; }
   function byId(id) { return id ? state.menus.filter(function (m) { return m.menuId === id; })[0] : cur(); }
+  var NAMES = { 'Umockhua000000000000000000000000': '林阿華（阿華）' };
   function pub(m) {
-    return m && { menuId: m.menuId, store: m.store, phone: m.phone, cutoff: m.cutoff, cutoffText: formatTime_(m.cutoff), status: m.status, open: menuIsOpen_(m, Date.now()), items: m.items, note: m.note, storeNotes: m.storeNotes || '', groupId: m.groupId || '' };
+    return m && {
+      payOwner: m.createdBy || me.userId, payOwnerName: NAMES[m.createdBy] || (me.realName ? me.realName + '（' + me.name + '）' : me.name), menuId: m.menuId, store: m.store, phone: m.phone, cutoff: m.cutoff, cutoffText: formatTime_(m.cutoff), status: m.status, open: menuIsOpen_(m, Date.now()), items: m.items, note: m.note, storeNotes: m.storeNotes || '', groupId: m.groupId || '' };
   }
   function mine(m) {
     var o = m && state.orders.filter(function (o) { return o.menuId === m.menuId && o.userId === me.userId; })[0];
@@ -105,14 +113,18 @@
   }
   // 跟後端一樣：lazyPayImages 時不帶圖片，只給 hasImage、updatedAt
   function payList(d) {
-    if (!(d && d.lazyPayImages)) return state.pays;
-    return state.pays.map(function (p) { return { payId: p.payId, label: p.label, note: p.note, hasImage: !!p.image, linePay: !!p.linePay, linePayName: p.linePayName || '', updatedAt: p.updatedAt }; });
+    // 看得到：自己的，和自己有點餐的菜單的發布者的
+    var owners = {}; owners[me.userId] = true;
+    state.menus.forEach(function (m) { if (mine(m)) owners[m.createdBy || me.userId] = true; });
+    var list = state.pays.filter(function (p) { return owners[p.ownerId]; });
+    if (!(d && d.lazyPayImages)) return list;
+    return list.map(function (p) { return { ownerId: p.ownerId, payId: p.payId, label: p.label, note: p.note, hasImage: !!p.image, linePay: !!p.linePay, linePayName: p.linePayName || '', updatedAt: p.updatedAt }; });
   }
   var handlers = {
-    me: function () { return { user: me, isAdmin: true }; },
+    me: function () { return { user: me, isAdmin: true, isOwner: true }; },
     getMenu: function (d) {
       var list = activeMenus_(state.menus, Date.now(), d && d.menuId).map(function (m) { return { menu: pub(m), myOrder: mine(m) }; });
-      return { user: me, isAdmin: true, now: Date.now(), menus: list, menu: list[0] ? list[0].menu : null, myOrder: list[0] ? list[0].myOrder : null };
+      return { user: me, isAdmin: true, isOwner: true, now: Date.now(), menus: list, menu: list[0] ? list[0].menu : null, myOrder: list[0] ? list[0].myOrder : null };
     },
     bootstrap: function (d) {
       var r = handlers.getMenu(d);
@@ -212,10 +224,48 @@
       var lpName = d.linePay !== undefined ? (lp ? cleanText_(d.linePayName, 30) : '') : ((t && t.linePayName) || '');
       if (!image && !cleanText_(d.note) && !lp) throw new Error('請至少上傳一張收款圖片、填寫備註（例如銀行帳號），或打開 LINE Pay 轉帳按鈕');
       if (t) { t.label = label; t.note = d.note || ''; t.image = image; t.linePay = lp; t.linePayName = lpName; t.updatedAt = Date.now(); }
-      else state.pays.push({ payId: 'p' + Date.now().toString(36), label: label, note: d.note || '', image: image, linePay: lp, linePayName: lpName, createdAt: Date.now(), updatedAt: Date.now() });
-      return { methods: state.pays };
+      else state.pays.push({ payId: 'p' + Date.now().toString(36), label: label, note: d.note || '', image: image, linePay: lp, linePayName: lpName, createdAt: Date.now(), updatedAt: Date.now(), ownerId: me.userId });
+      return { methods: state.pays.filter(function (p) { return p.ownerId === me.userId; }), mine: true };
     },
-    deletePayMethod: function (d) { state.pays = state.pays.filter(function (x) { return x.payId !== d.payId; }); return { methods: state.pays }; },
+    deletePayMethod: function (d) {
+      state.pays = state.pays.filter(function (x) { return !(x.payId === d.payId && x.ownerId === me.userId); });
+      return { methods: state.pays.filter(function (p) { return p.ownerId === me.userId; }), mine: true };
+    },
+    updateMenu: function (d) {
+      var m = byId(d.menuId);
+      if (!m) throw new Error('找不到菜單');
+      if (menuIsOpen_(m, Date.now())) throw new Error('這份菜單還在開放點餐，不能在這裡修改');
+      var items = normalizeItems_(d.items);
+      if (!items.length) throw new Error('菜單至少要有一個品項');
+      m.store = cleanText_(d.store, 40); m.phone = cleanText_(d.phone, 30); m.storeNotes = cleanNotes_(d.storeNotes, 300); m.items = items;
+      var r = handlers.listMenus(); r.menuId = m.menuId; return r;
+    },
+    listAdmins: function () {
+      var taken = {}; taken[me.userId] = true;
+      state.admins.forEach(function (a) { taken[a.userId] = true; });
+      var seen = {}, cands = [];
+      state.orders.slice().reverse().forEach(function (o) {
+        if (taken[o.userId] || seen[o.userId]) return;
+        seen[o.userId] = true; cands.push({ userId: o.userId, name: o.name });
+      });
+      return { admins: [{ userId: me.userId, name: me.realName ? me.realName + '（' + me.name + '）' : me.name, owner: true }].concat(state.admins.map(function (a) {
+        return { userId: a.userId, name: a.name, owner: false, addedAt: a.addedAt };
+      })), candidates: cands };
+    },
+    addAdmin: function (d) {
+      var id = String(d.userId || '');
+      if (!/^U[0-9a-zA-Z]{32}$/.test(id) && !/^U\d$/.test(id)) throw new Error('ID 格式不對：要是 U 開頭、後面 32 個英數字（在點餐頁最下面「我的 ID」複製）');
+      if (id === me.userId) throw new Error('他已經是主管理員了');
+      if (state.admins.some(function (a) { return a.userId === id; })) throw new Error('他已經是管理員了');
+      var o = state.orders.filter(function (x) { return x.userId === id; })[0];
+      state.admins.push({ userId: id, name: d.name || (o && o.name) || '（還沒點過餐）', addedAt: Date.now() });
+      return handlers.listAdmins();
+    },
+    removeAdmin: function (d) {
+      if (d.userId === me.userId) throw new Error('主管理員不能在這裡移除（要改 Apps Script 的 ADMIN_USER_IDS）');
+      state.admins = state.admins.filter(function (a) { return a.userId !== d.userId; });
+      return handlers.listAdmins();
+    },
     claimPaid: function (d) {
       var o = state.orders.filter(function (x) { return x.menuId === d.menuId && x.userId === me.userId; })[0];
       if (!o) throw new Error('你在這份菜單還沒有訂單');
@@ -268,6 +318,7 @@
     }
   };
   window.MockApi = {
+    state: state,
     me: me,
     call: function (action, data) {
       return new Promise(function (resolve, reject) {
@@ -277,6 +328,8 @@
             if (!h) throw new Error('未知的動作：' + action);
             var r = h(JSON.parse(JSON.stringify(data || {})));
             r.ok = true;
+            // 假的計時（跟後端管理員回應一樣的格式），「速度紀錄」才看得到東西
+            r._t = { total: 900 + Math.round(Math.random() * 600), steps: [['登入', 3], ['讀 Menus', 120 + Math.round(Math.random() * 80)], ['讀 Orders', 200 + Math.round(Math.random() * 150)]] };
             resolve(JSON.parse(JSON.stringify(r)));
           } catch (e) { reject(e); }
         }, action === 'extractMenu' ? (window.__mockExtractDelay || 900) : (window.__mockDelay || (/[?&]slow=1/.test(location.search) ? 1500 : 60)));

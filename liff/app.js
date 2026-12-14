@@ -8,7 +8,7 @@
   var $sheet = document.getElementById('sheet');
 
 
-  var APP_BUILD = '20261213-spring';
+  var APP_BUILD = '20261214-admins';
   var pickerPending_ = false;
 
   /* ---------------- 除錯紀錄（給 iPhone 拍照問題用） ---------------- */
@@ -167,27 +167,56 @@
 
   /* ---------------- API ---------------- */
   function api(action, data) {
-    if (MOCK) return window.MockApi.call(action, data);
+    if (MOCK) {
+      var t0 = Date.now();
+      return window.MockApi.call(action, data).then(function (j) { if (j._t) logPerf_(action, Date.now() - t0 + 1300, j._t); return j; });
+    }
     if (liffReady) return liffReady.then(function () { return apiNow_(action, data); });
     return apiNow_(action, data);
   }
   function apiNow_(action, data) {
     var body = Object.assign({ action: action, accessToken: window.liff.getAccessToken() }, data || {});
+    var text = JSON.stringify(body), t0 = Date.now();
     // 用 text/plain 送 POST：瀏覽器不會先送 OPTIONS 預檢，Apps Script 才不會有 CORS 問題。
     // Apps Script 會回 302 轉址到 googleusercontent.com，fetch 預設會自動跟過去。
-    return fetch(CFG.API_URL, {
-      method: 'POST', redirect: 'follow',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify(body)
-    }).then(function (r) {
+    // 送訂單、我付了：畫面先顯示成功，keepalive 讓頁面被關掉時請求還會送完
+    var opt = { method: 'POST', redirect: 'follow', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: text };
+    if ((action === 'saveOrder' || action === 'claimPaid') && text.length < 60000) opt.keepalive = true;
+    return fetch(CFG.API_URL, opt).then(function (r) {
       if (!r.ok) throw new Error('伺服器錯誤（' + r.status + '）');
       return r.text();
     }).then(function (t) {
       var j;
       try { j = JSON.parse(t); } catch (e) { throw new Error('後端回應不是 JSON，請確認 API_URL 是 /exec 結尾，且部署權限是「所有人」'); }
+      if (j._t) logPerf_(action, Date.now() - t0, j._t);
       if (!j.ok) throw new Error(j.error || '發生錯誤');
       return j;
     });
+  }
+  /* 速度紀錄（只有管理員的回應有 _t）：記最近 40 筆在手機裡，點餐頁最下面「速度紀錄」可以看、可以複製 */
+  var PERF_KEY = 'lunch_perf_v1';
+  function perfLog_() { try { return JSON.parse(localStorage.getItem(PERF_KEY) || '[]') || []; } catch (e) { return []; } }
+  function logPerf_(action, rt, t) {
+    var list = perfLog_();
+    list.push({ at: Date.now(), a: action, rt: rt, be: t.total, s: t.steps || [] });
+    try { localStorage.setItem(PERF_KEY, JSON.stringify(list.slice(-40))); } catch (e) {}
+  }
+  function perfText_() {
+    var sec = function (ms) { return (ms / 1000).toFixed(2); };
+    return perfLog_().map(function (p) {
+      var d = new Date(p.at);
+      var hm = (d.getMonth() + 1) + '/' + d.getDate() + ' ' + ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
+      return hm + ' ' + p.a + ' 往返 ' + sec(p.rt) + 's｜後端 ' + sec(p.be) + 's' +
+        (p.s.length ? '：' + p.s.map(function (x) { return x[0] + ' ' + sec(x[1]); }).join('、') : '');
+    }).join('\n');
+  }
+  function openPerf_() {
+    var t = perfText_();
+    showSheet('<div class="sheet"><button class="close" data-act="closeSheet" aria-label="關閉">' + icon('x') + '</button><h3>速度紀錄</h3>' +
+      '<p class="muted small">「往返」是從按下去到收到回應；「後端」是 Apps Script 處理的時間，差的部分是網路和 Google 的固定成本。複製後貼給開發者，就能找出最慢的步驟。</p>' +
+      (t ? '<pre class="perflog">' + esc(t) + '</pre><button class="btn primary block" data-act="copyPerf">' + icon('copy') + '複製全部</button>' +
+        '<button class="btn ghost block" style="margin-top:8px" data-act="clearPerf">清除紀錄</button>'
+        : '<div class="empty">還沒有紀錄。後端更新後，管理員每次操作都會記一筆。</div>') + '</div>');
   }
 
   /* ---------------- 啟動 ---------------- */
@@ -222,7 +251,7 @@
     } catch (e) { return null; }
   }
   function applyBoot_(r, fromCache) {
-    S.user = r.user; S.isAdmin = r.isAdmin;
+    S.user = r.user; S.isAdmin = r.isAdmin; S.isOwner = !!r.isOwner;
     S.stale = !!fromCache;
     applyMenuList_(r, deepMenuId_());
     if (r.payMethods) setPayMethods_(r.payMethods);
@@ -626,7 +655,11 @@
   function myIdLink() {
     return '<button class="btn block histbtn" data-act="history">' + icon('clipboard') + '我的點餐紀錄</button>' +
       '<p class="muted small myid"><a href="#" data-act="myid">複製我的 LINE userId（設定管理員用）</a></p>' +
-      '<p class="muted ver" style="text-align:center">版本 ' + APP_BUILD + '</p>';
+      verLine_();
+  }
+  function verLine_() {
+    return '<p class="muted ver" style="text-align:center">版本 ' + APP_BUILD +
+      (S.isAdmin ? '・<a href="#" data-act="perf">速度紀錄</a>' : '') + '</p>';
   }
 
   /* ----- 選品項的底部視窗 ----- */
@@ -882,6 +915,22 @@
     else if (S.tab === 'admin' && S.adminView === 'pay') render();
     if ($sheet && sheetOpen_() && $sheet.querySelector('[data-paycard]') && S.menu) openCart();
   }
+  /** 自己的收款方式（管理頁）。舊版後端沒有 ownerId，全部當作自己的 */
+  function myPays_() {
+    var me = S.user && S.user.userId;
+    return (S.payMethods || []).filter(function (m) { return !m.ownerId || m.ownerId === me; });
+  }
+  /** 這份菜單的發布者的收款方式（付款卡） */
+  function menuPays_(menu) {
+    var owner = menu && menu.payOwner;
+    return (S.payMethods || []).filter(function (m) { return !owner || !m.ownerId || m.ownerId === owner; });
+  }
+  /** 存、刪收款方式後：新後端只回自己的，別人的（付款卡用）留著 */
+  function setMyPays_(r) {
+    if (!r.mine) return setPayMethods_(r.methods);
+    var me = S.user && S.user.userId;
+    setPayMethods_((S.payMethods || []).filter(function (m) { return m.ownerId && m.ownerId !== me; }).concat(r.methods || []));
+  }
   var STATUS_TEXT = { unpaid: '未付', claimed: '自稱已付', confirmed: '已確認' };
   /** 有沒有點東西（取消訂單但付過錢的人，會留一筆沒有品項的訂單等退款） */
   function orderHasLines_(o) { return !!(o && o.lines && o.lines.length); }
@@ -920,29 +969,41 @@
     if (st === 'confirmed') {
       h += '<div class="banner ok">' + icon('checkCircle') + '<span>管理員已確認收到款項，謝謝！</span></div>';
     } else {
+      var pays = menuPays_(S.menu);
       if (S.payMethods === null) h += '<div class="muted small"><span class="spinner inline"></span> 載入收款方式…</div>';
-      else if (!S.payMethods.length) h += '<div class="banner warn">' + icon('alert') + '<span>管理員還沒有設定收款方式，請直接付給他。</span></div>';
-      else h += payMethodsHtml(S.payMethods);
+      else if (!pays.length) h += '<div class="banner warn">' + icon('alert') + '<span>' + (S.menu.payOwnerName ? '這份菜單由 <b>' + esc(S.menu.payOwnerName) + '</b> 發布，請直接付給他。' : '管理員還沒有設定收款方式，請直接付給他。') + '</span></div>';
+      else h += payMethodsHtml(pays);
       if (st === 'claimed') {
         h += '<div class="banner warn">' + icon('clock') + '<span>你在 ' + esc(formatTime_(o.claimedAt)) + ' 說已經付了，等管理員確認。</span></div>' +
-          '<button class="btn block" data-act="claimPaid" data-v="0"' + (S.payBusy ? ' disabled' : '') + '>' + icon('undo') + '我還沒付（取消「我付了」）</button>';
+          '<button class="btn block" data-act="claimPaid" data-v="0"' + (S.payBusy || S.sending ? ' disabled' : '') + '>' + icon('undo') + '我還沒付（取消「我付了」）</button>';
       } else {
-        h += '<button class="btn primary block lg" style="margin-top:10px" data-act="claimPaid" data-v="1"' + (S.payBusy ? ' disabled' : '') + '>' + icon('check') + '我付了</button>' +
+        h += '<button class="btn primary block lg" style="margin-top:10px" data-act="claimPaid" data-v="1"' + (S.payBusy || S.sending ? ' disabled' : '') + '>' + icon('check') + '我付了</button>' +
           '<p class="muted small">付款後再按，管理員確認收到款項後會標記為「已確認」。</p>';
       }
     }
     return h + '</div>';
   }
 
+  /** 換了菜單的話，改那份菜單的紀錄，不要改到現在這份 */
+  function setOrderOf_(menuId, o) {
+    if (S.menu && S.menu.menuId === menuId) { S.myOrder = o; syncMenuEntry_(); return; }
+    S.menuList.forEach(function (x) { if (x.menu.menuId === menuId) x.myOrder = o; });
+  }
+  /** 我付了／取消：畫面先改，背景再送；失敗就改回來 */
   function claimPaid(claimed) {
-    if (S.payBusy || !S.menu) return;
-    S.payBusy = true; refreshPayUi();
-    api('claimPaid', { menuId: S.menu.menuId, claimed: claimed }).then(function (r) {
-      S.payBusy = false; S.myOrder = r.myOrder; syncMenuEntry_();
-      refreshPayUi();
-      if (claimed) celebrate_('ok');
-      toast(claimed ? '已通知管理員，等他確認收款' : '已取消');
-    }).catch(function (e) { S.payBusy = false; refreshPayUi(); toast(e.message, 4000); });
+    if (S.payBusy || S.sending || !S.menu || !S.myOrder) return;
+    var menuId = S.menu.menuId, prev = S.myOrder;
+    S.payBusy = true;
+    setOrderOf_(menuId, Object.assign({}, prev, { claimedAt: claimed ? Date.now() : 0, payStatus: claimed ? 'claimed' : 'unpaid' }));
+    refreshPayUi();
+    if (claimed) celebrate_('ok');
+    toast(claimed ? '已通知管理員，等他確認收款' : '已取消');
+    api('claimPaid', { menuId: menuId, claimed: claimed }).then(function (r) {
+      S.payBusy = false; setOrderOf_(menuId, r.myOrder); refreshPayUi();
+    }).catch(function (e) {
+      S.payBusy = false; setOrderOf_(menuId, prev); refreshPayUi();
+      toast('沒有送到：' + e.message, 5000);
+    });
   }
 
   /* ----- 我的訂單 ----- */
@@ -1051,9 +1112,11 @@
 
   function submit(realName) {
     if (S.saving) return;
+    if (S.sending) return toast('上一次送出還在傳送中，請稍候');
     // 第一次點餐先問本名（舊版後端不會回 realName，就不問）
     var needName = S.user && S.user.realName === '' && S.cart.length && !realName;
     if (needName) return openRealName_('submit');
+    if (S.cart.length) return submitFast_(realName);
     S.saving = true; render();
     var body = { menuId: S.menu.menuId, lines: S.cart };
     if (realName) body.realName = realName;
@@ -1069,6 +1132,45 @@
         (rb.paidAmount && rb.due ? '✅ 已送出！只要補差額 ' + money(rb.due) : '✅ 已送出！付款後記得按「我付了」')), 4000);
     }).catch(function (e) {
       S.saving = false; render(); toast(e.message, 4000);
+    });
+  }
+  /**
+   * 送出訂單：畫面先顯示「已送出」（照後端的規則算好金額和付款狀態），背景再送；
+   * 失敗就回到送出前、標成「還沒送出」。送出途中又改了訂單，回來時保留新改的。
+   */
+  function submitFast_(realName) {
+    var menuId = S.menu.menuId, prev = S.myOrder, sent = S.cart.slice(), t = cartTotals();
+    var pay = carryPayment_(prev, t.amount);
+    var temp = { lines: sent, amount: t.amount, updatedAt: Date.now(), paid: pay.paid, claimedAt: pay.claimedAt,
+      confirmedAt: pay.confirmedAt, paidAmount: pay.paidAmount };
+    temp.payStatus = payStatusOf_(temp);
+    var tb = payBalance_(temp);
+    temp.due = tb.due; temp.refund = tb.refund;
+    var body = { menuId: menuId, lines: sent };
+    if (realName) { body.realName = realName; if (S.user) S.user.realName = realName; }
+    S.sending = true;
+    setOrderOf_(menuId, temp); S.dirty = false; saveDraft();
+    closeSheet(); render();
+    loadPayMethods(); openCart(); celebrate_('ok');
+    toast(tb.refund ? '✅ 已送出！多付的 ' + money(tb.refund) + ' 請找管理員退款' :
+      (tb.paidAmount && tb.due ? '✅ 已送出！只要補差額 ' + money(tb.due) : '✅ 已送出！付款後記得按「我付了」'), 4000);
+    api('saveOrder', body).then(function (r) {
+      S.sending = false;
+      setOrderOf_(menuId, r.myOrder);
+      if (S.menu && S.menu.menuId === menuId && !S.dirty) { S.cart = r.myOrder ? r.myOrder.lines.map(cartLine) : []; saveDraft(); }
+      render();
+      if (sheetOpen_() && $sheet.querySelector('[data-paycard]') && S.menu && S.menu.menuId === menuId) openCart();
+    }).catch(function (e) {
+      S.sending = false;
+      if (realName && S.user) S.user.realName = '';
+      setOrderOf_(menuId, prev);
+      if (S.menu && S.menu.menuId === menuId) {
+        if (!S.dirty) S.cart = sent;
+        S.dirty = true; saveDraft();
+      }
+      render();
+      if (sheetOpen_() && $sheet.querySelector('[data-paycard]')) openCart();
+      toast('❌ 訂單沒有送出：' + e.message + '。請再按一次「送出訂單」', 7000);
     });
   }
   function cancelOrder() {
@@ -1167,11 +1269,15 @@
   }
 
   function renderAdmin() {
-    var h = '<div class="seg">' + [['publish', '發布菜單'], ['stores', '菜單管理'], ['summary', '統計收錢'], ['pay', '收款方式']].map(function (v) {
+    var views = [['publish', '發布菜單'], ['stores', '菜單管理'], ['summary', '統計收錢'], ['pay', '收款方式']];
+    if (S.isOwner) views.push(['admins', '管理員']);
+    if (S.adminView === 'admins' && !S.isOwner) S.adminView = 'publish';
+    var h = '<div class="seg' + (views.length > 4 ? ' seg5' : '') + '">' + views.map(function (v) {
       return '<button data-act="aview" data-v="' + v[0] + '" class="' + (S.adminView === v[0] ? 'on' : '') + '">' + v[1] + '</button>';
     }).join('') + '</div>';
-    h += S.adminView === 'publish' ? publishHtml() : (S.adminView === 'stores' ? storesHtml() : (S.adminView === 'pay' ? payAdminHtml() : summaryHtml()));
-    h += '<p class="muted ver" style="text-align:center">版本 ' + APP_BUILD + '</p>';
+    h += S.adminView === 'publish' ? publishHtml() : (S.adminView === 'stores' ? storesHtml() : (S.adminView === 'pay' ? payAdminHtml() :
+      (S.adminView === 'admins' ? adminsHtml_() : summaryHtml())));
+    h += verLine_();
     $app.innerHTML = h;
   }
 
@@ -1262,6 +1368,7 @@
       h += '<div class="card"><h2>' + icon('checkCircle') + '已發布「' + esc(S.published.store) + '」</h2>' +
         (S.published.groupId ? '<p class="muted small">' + icon('lock') + ' 只限「' + esc(groupNameOf_(S.published.groupId)) + '」的成員點餐</p>' : '') +
         (S.publishedPush ? '<div class="banner ' + (S.publishedPush.ok ? 'ok">已推播到群組' : 'err">' + esc(S.publishedPush.error)) + '</div>' : '') +
+        (S.payMethods && !myPays_().length ? '<div class="banner warn">' + icon('alert') + '<span>你還沒設定收款方式，同事付款時只會看到「請直接付給你」。<a href="#" data-act="aview" data-v="pay">去設定</a></span></div>' : '') +
         '<p class="muted">接下來把點餐連結給大家（以下兩種都不會用到推播額度）：</p>' +
         '<button class="btn primary block lg" data-act="share">' + icon('share') + '用我的 LINE 分享到群組</button>' +
         '<button class="btn block" style="margin-top:8px" data-act="copyLink">' + icon('link') + '複製點餐連結</button>' +
@@ -1707,12 +1814,13 @@
         '<button class="btn primary block" style="margin-top:12px" data-act="paySave"' + (S.payBusy ? ' disabled' : '') + '>' + (S.payBusy ? '<span class="spinner inline"></span> 儲存中…' : icon('save') + '儲存') + '</button>' +
         (e.payId ? '<button class="btn ghost danger block" style="margin-top:8px" data-act="payDelete">' + icon('trash') + '刪除這個收款方式</button>' : '') + '</div>';
     }
-    var h = '<div class="card"><div class="row between"><h2 style="margin:0">' + icon('wallet') + '收款方式（' + (S.payMethods ? S.payMethods.length : 0) + '）</h2>' +
+    var mine = myPays_();
+    var h = '<div class="card"><div class="row between"><h2 style="margin:0">' + icon('wallet') + '我的收款方式（' + mine.length + '）</h2>' +
       '<button class="btn primary sm" data-act="payNew">' + icon('plus') + '新增</button></div>' +
-      '<p class="muted small">同事送出訂單後，會看到這裡設定的 LINE Pay 轉帳按鈕、備註和「我付了」按鈕。設定會一直保留，每天不用重新設定。</p>';
+      '<p class="muted small">同事點了<b>你發布的菜單</b>，送出後會看到這裡設定的 LINE Pay 轉帳按鈕、備註和「我付了」按鈕。每個管理員各自設定，看不到別人的。</p>';
     if (S.payMethods === null) h += skeletonHtml_('list', 2);
-    else if (!S.payMethods.length) h += '<div class="empty"><div class="big">' + icon('card', 'xl') + '</div>還沒有收款方式<br><span class="small">新增 LINE Pay 轉帳，或在備註寫銀行帳號。</span></div>';
-    else S.payMethods.forEach(function (m) {
+    else if (!mine.length) h += '<div class="empty"><div class="big">' + icon('card', 'xl') + '</div>還沒有收款方式<br><span class="small">新增 LINE Pay 轉帳，或在備註寫銀行帳號。</span></div>';
+    else mine.forEach(function (m) {
       h += '<div class="store-row"><div class="paythumb none">' + icon(m.linePay ? 'send' : 'bank', 'lg') + '</div>' +
         '<div class="info"><div class="nm">' + esc(m.label) + '</div>' +
         (m.linePay ? '<div class="muted small">LINE Pay 轉帳按鈕' + (m.linePayName ? '（搜尋「' + esc(m.linePayName) + '」）' : '') + '</div>' : '') + (m.note ? '<div class="muted small" style="white-space:pre-line">' + esc(m.note) + '</div>' : '') + '</div>' +
@@ -1736,7 +1844,7 @@
       payId: e.payId || undefined, label: e.label, note: e.note,
       linePay: !!e.linePay, linePayName: e.linePay ? cleanText_(e.linePayName) : ''
     }).then(function (r) {
-      S.payBusy = false; setPayMethods_(r.methods); S.payEdit = null; render();
+      S.payBusy = false; setMyPays_(r); S.payEdit = null; render();
       // 舊版後端不認得 linePay，回傳的資料裡不會有這個欄位
       var oldBackend = e.linePay && (r.methods || []).length && (r.methods || []).every(function (m) { return m.linePay === undefined; });
       toast(oldBackend ? '已儲存，但後端還是舊版，LINE Pay 轉帳按鈕要等 Apps Script 更新後才會出現' : '已儲存', oldBackend ? 6000 : undefined);
@@ -1754,7 +1862,7 @@
     if (!e || !e.payId) return;
     if (!confirm('確定刪除「' + e.label + '」？')) return;
     busy_(api('deletePayMethod', { payId: e.payId })).then(function (r) {
-      setPayMethods_(r.methods); S.payEdit = null; render(); toast('已刪除');
+      setMyPays_(r); S.payEdit = null; render(); toast('已刪除');
     }).catch(function (err) { toast(err.message, 4000); });
   }
   /** 把收款圖縮小成 JPEG，確保大小在上傳限制內（約 110KB 以內） */
@@ -1838,7 +1946,7 @@
     if (!menuId || S.copyingMenu) return;
     var open = function (m) {
       S.storeEdit = storeToEdit_(null);
-      S.storeEdit.fromMenu = true;
+      S.storeEdit.fromMenu = true; S.storeEdit.menuId = m.menuId || menuId;
       S.storeEdit.name = m.store || ''; S.storeEdit.phone = m.phone || ''; S.storeEdit.notes = m.storeNotes || '';
       S.storeEdit.items = toDraftItems(m.items);
       S.storeEdit.dirty = true; saveStoreEdit();
@@ -1925,7 +2033,8 @@
     var h = '<div class="card"><div class="row between"><h2 style="margin:0">' + (e.storeId ? '編輯店家' : (e.fromMenu ? '編輯歷史菜單' : '新增')) + '</h2>' +
       '<button class="btn sm" data-act="backStores">' + icon('arrowLeft') + '回列表</button></div>' +
       (e.updatedText ? '<div class="muted small">上次更新：' + esc(e.updatedText) + '</div>' : '') +
-      (!e.storeId ? '<p class="muted small">儲存後會加入常用店家。</p>' : '') +
+      (e.fromMenu && e.menuId ? '<p class="muted small">只修改這份歷史菜單，<b>不會</b>加入常用店家，也不會發布。之後在歷史菜單按「發布」就會用改好的內容。</p>'
+        : (!e.storeId ? '<p class="muted small">儲存後會加入常用店家。</p>' : '')) +
       '<div class="label">店名 *</div><input class="txt" data-sfield="name" maxlength="40" value="' + esc(e.name) + '">' +
       '<div class="label">店家電話（選填）</div><input class="txt" data-sfield="phone" inputmode="tel" maxlength="30" value="' + esc(e.phone) + '">' +
       '<div class="label">注意事項（選填）</div><textarea class="txt" data-sfield="notes" rows="3" maxlength="300" placeholder="例如：本店飲品使用台灣鮮乳；可自備環保杯">' + esc(e.notes || '') + '</textarea>' +
@@ -1947,6 +2056,7 @@
     }
     h += '</div>';
     h += itemsEditorHtml_(e.items, 'store');
+    if (e.fromMenu && e.menuId) return h + '<div class="card"><button class="btn primary block lg" data-act="saveHistMenu">' + icon('save') + '儲存菜單</button></div>';
     h += '<div class="card"><button class="btn primary block lg" data-act="saveStore">' + icon('save') + '儲存店家</button>' +
       (e.storeId ? '<button class="btn block" style="margin-top:8px" data-act="useStore" data-id="' + esc(e.storeId) + '">用這家發布今日菜單</button>' +
         '<button class="btn ghost danger block" style="margin-top:8px" data-act="deleteStore">' + icon('trash') + '刪除這個店家</button>' : '') + '</div>';
@@ -2054,6 +2164,68 @@
       toast(r.created ? '已存成常用店家「' + r.store.name + '」' : '已更新「' + r.store.name + '」');
       if (r.stores) { S.stores = r.stores; render(); } else loadStores();
     }).catch(function (err) { toast(err.message, 4000); });
+  }
+
+  /** 儲存歷史菜單（不變成常用店家、不發布） */
+  function saveHistMenu_() {
+    var e = S.storeEdit;
+    var items = itemsFromDraft_(e.items);
+    if (!cleanText_(e.name)) return toast('請填店名');
+    if (!items.length) return toast('請至少輸入一個品項');
+    busy_(api('updateMenu', { menuId: e.menuId, store: e.name, phone: e.phone, storeNotes: e.notes || '', items: items })).then(function (r) {
+      if (r.menus) S.menus = r.menus;
+      if (S.sum && S.sum.menu && S.sum.menu.menuId === e.menuId) S.sum = null;
+      S.storeEdit = null; saveStoreEdit(); render(); window.scrollTo(0, 0);
+      toast('已儲存「' + cleanText_(e.name) + '」，留在歷史菜單');
+    }).catch(function (err) {
+      toast(/未知的動作/.test(err.message) ? '後端還是舊版，請先更新 Apps Script 並重新部署' : err.message, 5000);
+    });
+  }
+
+  /* ---------------- 管理員（只有主管理員看得到） ---------------- */
+  function loadAdmins_() {
+    S.adminsData = S.adminsData || null; render();
+    return api('listAdmins').then(function (r) { S.adminsData = r; render(); })
+      .catch(function (e) { S.adminsData = { error: e.message }; render(); });
+  }
+  function adminsHtml_() {
+    var d = S.adminsData;
+    var h = '<div class="card"><h2>' + icon('users') + '管理員</h2>' +
+      '<p class="muted small">管理員可以發布菜單、統計收錢、結單、推播、管理店家，也有自己的收款方式。只有你（主管理員）能新增或移除管理員。</p>';
+    if (!d) return h + skeletonHtml_('list', 3) + '</div>';
+    if (d.error) return h + '<div class="banner err">' + esc(/未知的動作/.test(d.error) ? '後端還是舊版，請先更新 Apps Script 並重新部署' : d.error) + '</div></div>';
+    d.admins.forEach(function (a) {
+      h += '<div class="mrow"><div class="info"><div class="nm">' + esc(a.name) + '</div>' + (a.owner ? '' : '<div class="sub">管理員</div>') + '</div>' +
+        (a.owner ? '<span class="chip open">主管理員</span>' : '<button class="btn sm ghost danger" data-act="removeAdmin" data-id="' + esc(a.userId) + '" data-name="' + esc(a.name) + '">移除</button>') + '</div>';
+    });
+    h += '</div><div class="card"><h2>' + icon('plus') + '新增管理員</h2>';
+    if (d.candidates.length) {
+      h += '<p class="muted small">從點過餐的人裡面選：</p>';
+      if (d.candidates.length > 8) h += '<input class="txt mgrsearch" type="search" data-mgrsearch="1" placeholder="搜尋名字">';
+      h += '<div class="mlist" data-group="1">';
+      d.candidates.forEach(function (c) {
+        h += '<div class="mrow" data-name="' + esc(c.name) + '"><div class="info"><div class="nm">' + esc(c.name) + '</div></div>' +
+          '<button class="btn sm" data-act="addAdmin" data-id="' + esc(c.userId) + '" data-name="' + esc(c.name) + '">' + icon('plus') + '加入</button></div>';
+      });
+      h += '</div>';
+    } else h += '<p class="muted small">還沒有其他人點過餐。對方點過一次餐後就會出現在這裡。</p>';
+    h += '<div class="label">或貼上對方的 ID（對方在點餐頁最下面「複製我的 LINE userId」）</div>' +
+      '<div class="row" style="gap:8px"><input class="txt" id="adminIdInput" placeholder="U 開頭的 33 個字" autocomplete="off" style="flex:1">' +
+      '<button class="btn" data-act="addAdminId">加入</button></div></div>';
+    return h;
+  }
+  function addAdmin_(id, name) {
+    if (!id) return toast('請貼上對方的 ID');
+    if (!confirm('把「' + (name || id) + '」設為管理員？\n他可以發布菜單、統計收錢、管理店家和自己的收款方式。')) return;
+    busy_(api('addAdmin', { userId: id, name: name || '' })).then(function (r) {
+      S.adminsData = r; render(); toast('已加入管理員');
+    }).catch(function (e) { toast(e.message, 5000); });
+  }
+  function removeAdmin_(id, name) {
+    if (!confirm('移除管理員「' + name + '」？\n他之後只能點餐。')) return;
+    busy_(api('removeAdmin', { userId: id })).then(function (r) {
+      S.adminsData = r; render(); toast('已移除');
+    }).catch(function (e) { toast(e.message, 5000); });
   }
 
   function deleteStore() {
@@ -2197,8 +2369,17 @@
       case 'cancelOrder': cancelOrder(); break;
       case 'aview':
         S.adminView = el.dataset.v;
-        if (S.adminView === 'summary') loadSummary(); else render();
+        if (S.adminView === 'summary') loadSummary();
+        else if (S.adminView === 'admins') loadAdmins_();
+        else render();
         break;
+      case 'perf': openPerf_(); break;
+      case 'copyPerf': copyText(perfText_()); toast('已複製速度紀錄'); break;
+      case 'clearPerf': try { localStorage.removeItem(PERF_KEY); } catch (e2) {} openPerf_(); break;
+      case 'addAdmin': addAdmin_(el.dataset.id, el.dataset.name); break;
+      case 'addAdminId': addAdmin_(cleanText_((document.getElementById('adminIdInput') || {}).value), ''); break;
+      case 'removeAdmin': removeAdmin_(el.dataset.id, el.dataset.name); break;
+      case 'saveHistMenu': saveHistMenu_(); break;
       case 'extract': extract(); break;
       case 'dbgCopy': copyText(DBG.join('\n')); break;
       case 'dbgClear': DBG = []; try { sessionStorage.removeItem(DBG_KEY); } catch (e) {} render(); break;

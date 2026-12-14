@@ -137,7 +137,7 @@ test('本名：第一次點餐帶本名就記住，統計顯示「本名（LINE 
   assert.strictEqual(r.realName, '王美美');
   names = api('tokAdmin', 'getSummary', { menuId: m.menuId }).summary.people.map(p => p.name).sort();
   assert.deepStrictEqual(names, ['王美美（小美）', '阿明']);
-  assert.strictEqual(gas.sheets.Members.data.length, 2, '同一個人只有一列');
+  assert.strictEqual(gas.sheets.Members.data.filter(r => r[0] === 'Ua').length, 1, '同一個人只有一列');
   assert.match(api('tokA', 'setRealName', { realName: '   ' }).error, /請填本名/);
   // 本名跟 LINE 名稱一樣就只寫一次
   api('tokB', 'setRealName', { realName: '阿明' });

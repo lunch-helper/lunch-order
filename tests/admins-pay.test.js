@@ -135,3 +135,15 @@ test('快取：超過 100KB 的資料切成幾塊存，讀回來一樣；切太�
   ctx.cachePutJson_('k_huge', huge, 60);
   assert.strictEqual(ctx.cacheGetJson_('k_huge'), null);
 });
+
+test('電話：開頭的 0 不會被試算表吃掉；已經被吃掉的舊資料讀出來補回 0', () => {
+  const { gas } = setup();
+  const ctx = loadBackend(gas.globals);
+  assert.strictEqual(ctx.phoneOut_(901323796), '0901323796');
+  assert.strictEqual(ctx.phoneOut_(225551234), '0225551234');
+  assert.strictEqual(ctx.phoneOut_('02-2555-1234'), '02-2555-1234');
+  assert.strictEqual(ctx.phoneOut_(''), '');
+  assert.strictEqual(ctx.phoneOut_(1234), '1234');
+  assert.strictEqual(ctx.phoneCell_('0901323796'), "'0901323796");
+  assert.strictEqual(ctx.phoneCell_(''), '');
+});

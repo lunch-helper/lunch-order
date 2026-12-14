@@ -115,8 +115,8 @@ function authUser_(token) {
   if (p.getResponseCode() !== 200) throw new Error('讀不到 LINE 個人資料，請確認 LIFF 有勾選 profile 權限');
   var prof = JSON.parse(p.getContentText());
   var user = { userId: prof.userId, name: prof.displayName || 'LINE 使用者', picture: prof.pictureUrl || '' };
-  // 記 1 小時（不超過 token 剩下的有效時間），同一個人一小時內再開不用再問 LINE
-  cache.put(cacheKey, JSON.stringify(user), Math.max(60, Math.min(3600, Number(info.expires_in) || 60)));
+  // 記 6 小時（快取最長就是 6 小時，也不超過 token 剩下的有效時間），中午再開幾乎不用再問 LINE
+  cache.put(cacheKey, JSON.stringify(user), Math.max(60, Math.min(21600, Number(info.expires_in) || 60)));
   return user;
 }
 
@@ -354,12 +354,26 @@ function readTailRows_(name, headers, n) {
   });
 }
 
+/*
+ * 電話：試算表看到全是數字會自動轉成數字，開頭的 0 就不見了（0901323796 → 901323796）。
+ * 寫入時前面加 '（試算表當文字存，畫面上看不到這個符號）；
+ * 讀到 8～9 位的「數字」就是被吃掉 0 的舊資料，補回去（台灣電話都是 0 開頭）。
+ */
+function phoneCell_(p) { p = String(p || ''); return p ? "'" + p : ''; }
+function phoneOut_(v) {
+  if (typeof v === 'number' && isFinite(v)) {
+    var s = String(v);
+    return /^\d{8,9}$/.test(s) ? '0' + s : s;
+  }
+  return String(v || '');
+}
+
 function rowToMenu_(r) {
   var items = [];
   try { items = JSON.parse(r.itemsJson || '[]'); } catch (e) {}
   return {
     menuId: String(r.menuId), createdAt: Number(r.createdAt), store: String(r.store || ''),
-    phone: String(r.phone || ''), cutoff: Number(r.cutoff), status: String(r.status || 'open'),
+    phone: phoneOut_(r.phone), cutoff: Number(r.cutoff), status: String(r.status || 'open'),
     items: items, createdBy: String(r.createdBy || ''), note: String(r.note || ''), storeNotes: String(r.storeNotes || ''),
     hidden: r.hidden === true || String(r.hidden).toUpperCase() === 'TRUE', groupId: String(r.groupId || ''), _row: r._row
   };
@@ -394,7 +408,7 @@ function allMenus_() {
 }
 
 /** 最近 30 份菜單（點餐頁、機器人用）。快取 5 分鐘，發布、結單、重新開放時清掉 */
-var RECENT_MENUS_KEY_ = 'menus_recent_v1';
+var RECENT_MENUS_KEY_ = 'menus_recent_v2'; // v2：電話補回開頭的 0
 function recentMenus_() {
   var key = verKey_(RECENT_MENUS_KEY_);
   var hit = cacheGetJson_(key);
@@ -1223,7 +1237,7 @@ function apiPublishMenu_(user, req) {
   }
   withLock_(function () {
     sheet_(SHEET_MENUS, MENU_HEADERS).appendRow([
-      menu.menuId, menu.createdAt, menu.store, menu.phone, menu.cutoff, menu.status,
+      menu.menuId, menu.createdAt, menu.store, phoneCell_(menu.phone), menu.cutoff, menu.status,
       JSON.stringify(menu.items), menu.createdBy, menu.note, menu.storeNotes, '', menu.groupId
     ]);
     dropCache_(RECENT_MENUS_KEY_);
@@ -1326,7 +1340,7 @@ function apiUpdateMenu_(req) {
     var sh = sheet_(SHEET_MENUS, MENU_HEADERS);
     var set = function (col, v) { sh.getRange(m._row, MENU_HEADERS.indexOf(col) + 1).setValue(v); };
     set('store', store);
-    set('phone', cleanText_(req.phone, 30));
+    set('phone', phoneCell_(cleanText_(req.phone, 30)));
     set('itemsJson', JSON.stringify(items));
     set('storeNotes', cleanNotes_(req.storeNotes, 300));
     dropCache_(RECENT_MENUS_KEY_);
@@ -1375,8 +1389,18 @@ function groupName_(groupId) {
   return name || ('群組 ' + groupId.slice(-6));
 }
 
+/** 群組清單（快取 1 小時；機器人記到新群組時清掉） */
+var GROUPS_KEY_ = 'groups_v1';
+function groupRows_() {
+  var k = verKey_(GROUPS_KEY_), c = cacheGetJson_(k);
+  if (c) return c;
+  var rows = readRows_(SHEET_GROUPS, GROUP_HEADERS).filter(function (g) { return g.groupId; })
+    .map(function (g) { return { groupId: String(g.groupId), lastSeen: Number(g.lastSeen) || 0 }; });
+  cachePutJson_(k, rows, 3600);
+  return rows;
+}
 function apiListGroups_() {
-  var groups = readRows_(SHEET_GROUPS, GROUP_HEADERS).filter(function (g) { return g.groupId; });
+  var groups = groupRows_();
   return {
     ok: true,
     groups: groups.map(function (g) {
@@ -1387,7 +1411,7 @@ function apiListGroups_() {
 /** 發布時選的群組要是機器人待過的群組 */
 function knownGroup_(groupId) {
   groupId = String(groupId || '');
-  return !!groupId && readRows_(SHEET_GROUPS, GROUP_HEADERS).some(function (g) { return String(g.groupId) === groupId; });
+  return !!groupId && groupRows_().some(function (g) { return g.groupId === groupId; });
 }
 
 /* ------------------------------------------------------------------ */
@@ -1485,6 +1509,7 @@ function rememberGroup_(groupId) {
     var found = rows.filter(function (r) { return String(r.groupId) === groupId; })[0];
     if (found) sh.getRange(found._row, 3).setValue(now);
     else sh.appendRow([groupId, now, now]);
+    dropCache_(GROUPS_KEY_);
   });
 }
 
@@ -1617,7 +1642,7 @@ var SHEET_STORES = 'Stores';
 // notes（注意事項）是後來加的欄位，舊的試算表會自動補上標題
 var STORE_HEADERS = ['storeId', 'name', 'phone', 'itemsJson', 'createdAt', 'updatedAt', 'notes'];
 
-var STORES_KEY_ = 'stores_v1';
+var STORES_KEY_ = 'stores_v2'; // v2：電話補回開頭的 0
 function allStores_(fresh) {
   var key = verKey_(STORES_KEY_);
   if (!fresh) { var hit = cacheGetJson_(key); if (hit) return hit; }
@@ -1630,7 +1655,7 @@ function readStores_() {
     var items = [];
     try { items = JSON.parse(r.itemsJson || '[]'); } catch (e) {}
     return {
-      storeId: String(r.storeId), name: String(r.name || ''), phone: String(r.phone || ''), items: items,
+      storeId: String(r.storeId), name: String(r.name || ''), phone: phoneOut_(r.phone), items: items,
       createdAt: Number(r.createdAt) || 0, updatedAt: Number(r.updatedAt) || 0, notes: String(r.notes || ''), _row: r._row
     };
   });
@@ -1699,17 +1724,17 @@ function apiSaveStore_(req) {
       var newPhone = (!phone && req.keepPhoneIfEmpty) ? target.phone : phone;
       // 舊版網頁不會送 notes：沒送就保留原本的注意事項
       var newNotes = req.notes === undefined ? (target.notes || '') : notes;
-      var row = [target.storeId, name, newPhone, JSON.stringify(items), target.createdAt || now, now, newNotes];
+      var row = [target.storeId, name, phoneCell_(newPhone), JSON.stringify(items), target.createdAt || now, now, newNotes];
       sh.getRange(target._row, 1, 1, row.length).setValues([row]);
       var tIdx = stores.indexOf(target);
-      target = { storeId: target.storeId, name: name, phone: row[2], items: items, createdAt: row[4], updatedAt: now, notes: newNotes, _row: target._row };
+      target = { storeId: target.storeId, name: name, phone: newPhone, items: items, createdAt: row[4], updatedAt: now, notes: newNotes, _row: target._row };
       stores[tIdx] = target;
       dropCache_(STORES_KEY_);
       // 回傳整份清單，網頁不用再呼叫一次 listStores
       return { ok: true, store: publicStore_(target), created: false, stores: storesSorted_(stores) };
     }
     var id = 's' + now.toString(36) + Math.floor(Math.random() * 1296).toString(36);
-    sh.appendRow([id, name, phone, JSON.stringify(items), now, now, notes]);
+    sh.appendRow([id, name, phoneCell_(phone), JSON.stringify(items), now, now, notes]);
     dropCache_(STORES_KEY_);
     var created = { storeId: id, name: name, phone: phone, items: items, createdAt: now, updatedAt: now, notes: notes };
     return { ok: true, store: publicStore_(created), created: true, stores: storesSorted_(stores.concat([created])) };

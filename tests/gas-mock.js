@@ -1,6 +1,13 @@
 // 簡易 Google Apps Script 服務模擬（只實作這個專案用到的部分）
 const crypto = require('crypto');
 
+// 跟真的試算表一樣：全是數字的字串會變成數字（開頭的 0 不見）；開頭有 ' 就當文字存（' 不會留下）
+function cell(v) {
+  if (typeof v !== 'string') return v;
+  if (v[0] === "'") return v.slice(1);
+  if (/^-?\d+(\.\d+)?$/.test(v) && v.length < 16) return Number(v);
+  return v;
+}
 function makeSheet(name) {
   const sh = {
     name, data: [], stats: { fullReads: 0, rangeReads: 0, writes: 0, cellsRead: 0 },
@@ -11,10 +18,10 @@ function makeSheet(name) {
           sh.stats.writes++;
           for (let i = 0; i < nr; i++) {
             while (sh.data.length < r + i) sh.data.push([]);
-            for (let j = 0; j < nc; j++) sh.data[r - 1 + i][c - 1 + j] = vals[i][j];
+            for (let j = 0; j < nc; j++) sh.data[r - 1 + i][c - 1 + j] = cell(vals[i][j]);
           }
         },
-        setValue(v) { sh.stats.writes++; while (sh.data.length < r) sh.data.push([]); sh.data[r - 1][c - 1] = v; },
+        setValue(v) { sh.stats.writes++; while (sh.data.length < r) sh.data.push([]); sh.data[r - 1][c - 1] = cell(v); },
         getValues() {
           sh.stats.rangeReads++; sh.stats.cellsRead += nr * nc;
           const out = [];
@@ -24,7 +31,7 @@ function makeSheet(name) {
       };
     },
     getLastRow() { return sh.data.length; },
-    appendRow(row) { sh.stats.writes++; sh.data.push(row.slice()); },
+    appendRow(row) { sh.stats.writes++; sh.data.push(row.map(cell)); },
     deleteRow(r) { sh.data.splice(r - 1, 1); },
     setFrozenRows() {},
     getMaxColumns() { return sh.maxColumns || 26; },

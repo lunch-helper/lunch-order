@@ -8,7 +8,7 @@
   var $sheet = document.getElementById('sheet');
 
 
-  var APP_BUILD = '20261214-admins';
+  var APP_BUILD = '20261214-own';
   var pickerPending_ = false;
 
   /* ---------------- 除錯紀錄（給 iPhone 拍照問題用） ---------------- */
@@ -324,7 +324,7 @@
         dbg_('LINE 登入好了（' + (Date.now() - bootT0) + 'ms）');
       });
     }
-    liffReady.then(function () {
+    S.bootPending = liffReady.then(function () {
       return api('bootstrap', { menuId: deepMenuId_(), lazyPayImages: true }).catch(function (e) {
         // 後端還是舊版（沒有 bootstrap）→ 用舊的 getMenu
         if (/未知的動作/.test(e.message)) return api('getMenu', { menuId: deepMenuId_() });
@@ -332,6 +332,7 @@
       });
     }).then(function (r) {
       dbg_('後端資料到了（' + (Date.now() - bootT0) + 'ms）');
+      S.bootPending = null;
       syncMenuEntry_();
       applyBoot_(r, false);
       saveBootCache_(r);
@@ -339,6 +340,7 @@
       render();
       if (S.myOrder && !r.payMethods) loadPayMethods();
     }).catch(function (e) {
+      S.bootPending = null;
       if (e === 'redirect') return;
       if (cached) { S.stale = false; S.staleError = (e && e.message) || String(e); render(); toast('更新失敗：' + S.staleError, 5000); return; }
       fatal(e && e.message ? e.message : String(e));
@@ -599,6 +601,7 @@
       '<div class="store">' + esc(m.store) + '</div>' +
       '<div class="meta' + (soon ? ' soon' : '') + '">' + icon('clock') + '<span>' + esc(m.cutoffText) + ' 截止 ' + remainText(m) + '</span></div>' +
       (m.note ? '<div class="meta">' + icon('note') + '<span>' + esc(m.note) + '</span></div>' : '') +
+      (m.payOwnerName ? '<div class="meta">' + icon('users') + '<span>發布：' + esc(m.payOwnerName) + '</span></div>' : '') +
       (m.storeNotes ? '<details class="storenotes"><summary>' + icon('alert') + '店家注意事項' + icon('chevronDown') + '</summary><div class="body">' + esc(m.storeNotes) + '</div></details>' : '') + '</div>';
 
     if (S.myOrder && !S.dirty && !orderHasLines_(S.myOrder)) {
@@ -1215,17 +1218,36 @@
   function enterAdmin() {
     if (!S.draft) loadDraft();
     // bootstrap 剛拿過管理資料（1 分鐘內）就不用再分開抓；只有統計頁要另外讀
-    if (S.adminLoadedAt && Date.now() - S.adminLoadedAt < 60000) {
+    if (S.bootPending) {
+      // 開頁的資料還在讀：等它，不要同時再打好幾個請求（會互相拖慢）
+      S.bootPending.then(function () {
+        if (S.tab !== 'admin') return;
+        if (!S.adminLoadedAt) return refreshAdmin_();
+        if (S.adminView === 'summary') loadSummary(); else render();
+      });
+    } else if (S.adminLoadedAt && Date.now() - S.adminLoadedAt < 5 * 60000) {
       if (S.adminView === 'summary') loadSummary();
-    } else {
+    } else refreshAdmin_();
+    if (!S.storeEdit) {
+      try { var se = JSON.parse(localStorage.getItem('lunch_store_edit') || 'null'); if (se) S.storeEdit = se; } catch (e) {}
+    }
+  }
+  /** 管理頁資料一次拿（菜單、店家、群組、收款方式）；舊版後端沒有 adminData 就分開拿 */
+  function refreshAdmin_() {
+    return api('adminData', { lazyPayImages: true, menuId: S.menu && S.menu.menuId }).then(function (r) {
+      S.menus = r.menus || []; S.stores = r.stores || []; S.groups = r.groups || [];
+      setPayMethods_(r.payMethods || []);
+      S.adminLoadedAt = Date.now();
+      pickSumMenu_(true);
+      if (S.tab !== 'admin') return;
+      if (S.adminView === 'summary') loadSummary(); else render();
+    }).catch(function (e) {
+      if (!/未知的動作/.test(e.message)) return toast(e.message, 4000);
       api('listGroups').then(function (r) { S.groups = r.groups || []; if (S.tab === 'admin') render(); }).catch(function () {});
       loadMenus();
       loadStores();
       loadPayMethods(true);
-    }
-    if (!S.storeEdit) {
-      try { var se = JSON.parse(localStorage.getItem('lunch_store_edit') || 'null'); if (se) S.storeEdit = se; } catch (e) {}
-    }
+    });
   }
   function loadMenus() {
     return api('listMenus').then(function (r) {
@@ -1249,13 +1271,24 @@
    * 之前選的那份已經截止、又有別份開放中，就自動換過去。
    * noLoad：呼叫的人自己會載入統計
    */
+  /**
+   * 統計頁列哪些菜單：一般管理員只列自己發布的；主管理員可以打開「顯示其他管理員的菜單」。
+   * 舊版後端沒有 payOwner，全部列。
+   */
+  var SUM_ALL_KEY = 'lunch_sum_all';
+  function sumMenus_() {
+    var me = S.user && S.user.userId;
+    if (S.isOwner && S.sumAll === undefined) { try { S.sumAll = localStorage.getItem(SUM_ALL_KEY) === '1'; } catch (e) { S.sumAll = false; } }
+    return S.menus.filter(function (m) { return !m.payOwner || m.payOwner === me || (S.isOwner && S.sumAll); });
+  }
   function pickSumMenu_(noLoad) {
-    if (!S.menus.length) return;
+    var list = sumMenus_();
+    if (!list.length) { if (S.sumMenuId) { S.sumMenuId = ''; S.sum = null; } return; }
     var now = Date.now();
     S.menus.forEach(function (m) { if (m.open && Number(m.cutoff) && m.cutoff <= now) m.open = false; });
-    var curM = S.menus.filter(function (m) { return m.menuId === S.sumMenuId; })[0];
+    var curM = list.filter(function (m) { return m.menuId === S.sumMenuId; })[0];
     if (curM && (S.sumPicked || curM.open)) return;
-    var next = (S.menus.filter(function (m) { return m.open; })[0] || curM || S.menus[0]).menuId;
+    var next = (list.filter(function (m) { return m.open; })[0] || curM || list[0]).menuId;
     if (next === S.sumMenuId) return;
     S.sumMenuId = next; S.sum = null;
     if (!noLoad && S.tab === 'admin' && S.adminView === 'summary') loadSummary();
@@ -1428,11 +1461,17 @@
   }
 
   function summaryHtml() {
+    var list = sumMenus_(), me = S.user && S.user.userId;
     var h = '<div class="card"><div class="row"><select class="txt" id="sumMenu" style="flex:1">' +
-      (S.menus.length ? '' : '<option>（還沒有菜單）</option>') +
-      S.menus.map(function (m) {
-        return '<option value="' + esc(m.menuId) + '"' + (m.menuId === S.sumMenuId ? ' selected' : '') + '>' + esc(m.cutoffText + ' ' + m.store + (m.open ? '（開放中）' : '')) + '</option>';
-      }).join('') + '</select><button class="btn sm" data-act="refresh"' + (S.sumRefreshing ? ' disabled' : '') + '>' + (S.sumRefreshing ? '<span class="spinner inline"></span> 更新中…' : icon('refresh') + '重新整理') + '</button></div></div>';
+      (list.length ? '' : '<option>（還沒有你發布的菜單）</option>') +
+      list.map(function (m) {
+        var who = m.payOwner && m.payOwner !== me ? '・' + (m.payOwnerName || '其他管理員') : '';
+        return '<option value="' + esc(m.menuId) + '"' + (m.menuId === S.sumMenuId ? ' selected' : '') + '>' + esc(m.cutoffText + ' ' + m.store + (m.open ? '（開放中）' : '') + who) + '</option>';
+      }).join('') + '</select><button class="btn sm" data-act="refresh"' + (S.sumRefreshing ? ' disabled' : '') + '>' + (S.sumRefreshing ? '<span class="spinner inline"></span> 更新中…' : icon('refresh') + '重新整理') + '</button></div>' +
+      (S.isOwner && S.menus.some(function (m) { return m.payOwner && m.payOwner !== me; })
+        ? '<label class="drinkchk" style="margin-top:10px"><input type="checkbox" id="sumAll"' + (S.sumAll ? ' checked' : '') + '> 顯示其他管理員的菜單</label>' : '') +
+      '</div>';
+    if (!list.length) return h + '<div class="empty">還沒有你發布的菜單。<br><span class="small">統計收錢只列你自己發布的菜單。</span></div>';
     if (S.sumLoading && !S.sum) return h + '<div class="card">' + skeletonHtml_('stats', 3) + '</div>';
     var r = S.sum;
     if (!r || !r.menu) return h + '<div class="empty">還沒有資料</div>';
@@ -2505,6 +2544,14 @@
       renderPick();
     } else if (t.id === 'sumMenu') {
       S.sumMenuId = t.value; S.sumPicked = true; S.sum = null; loadSummary();
+    } else if (t.id === 'sumAll') {
+      S.sumAll = t.checked;
+      try { localStorage.setItem(SUM_ALL_KEY, t.checked ? '1' : '0'); } catch (e2) {}
+      S.sumPicked = false;
+      var keep = sumMenus_().some(function (m) { return m.menuId === S.sumMenuId; });
+      if (!keep) { S.sumMenuId = ''; S.sum = null; }
+      pickSumMenu_(true);
+      if (S.sumMenuId && !S.sum) loadSummary(); else render();
     }
   });
 

@@ -231,6 +231,9 @@
       state.pays = state.pays.filter(function (x) { return !(x.payId === d.payId && x.ownerId === me.userId); });
       return { methods: state.pays.filter(function (p) { return p.ownerId === me.userId; }), mine: true };
     },
+    adminData: function (d) {
+      return { menus: handlers.listMenus().menus, stores: handlers.listStores().stores, groups: state.groups, payMethods: payList(d) };
+    },
     updateMenu: function (d) {
       var m = byId(d.menuId);
       if (!m) throw new Error('找不到菜單');
@@ -275,7 +278,8 @@
     },
     listMenus: function () {
       return { menus: state.menus.slice().sort(function (a, b) { return b.createdAt - a.createdAt; }).map(function (m) {
-        return { menuId: m.menuId, store: m.store, cutoff: m.cutoff, cutoffText: formatTime_(m.cutoff), open: menuIsOpen_(m, Date.now()), hidden: !!m.hidden };
+        var p = pub(m);
+        return { menuId: m.menuId, store: m.store, cutoff: m.cutoff, cutoffText: formatTime_(m.cutoff), open: menuIsOpen_(m, Date.now()), hidden: !!m.hidden, payOwner: p.payOwner, payOwnerName: p.payOwnerName };
       }) };
     },
     hideMenu: function (d) {

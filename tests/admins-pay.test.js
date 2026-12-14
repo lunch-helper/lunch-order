@@ -45,7 +45,17 @@ test('管理員：只有主管理員能新增、移除；一般管理員能發�
   // 一般管理員：能發布、看統計，不能管管理員
   const r2 = api('tokSub', 'publishMenu', { store: '麵店', cutoff: future(), items: [{ name: '麵', price: 80 }] });
   assert.ok(r2.ok, r2.error);
-  assert.ok(api('tokSub', 'getSummary', { menuId: m.menuId }).ok);
+  // 統計收錢各自管理：自己發布的可以，別人的不行；主管理員都可以
+  assert.ok(api('tokSub', 'getSummary', { menuId: r2.menu.menuId }).ok);
+  assert.match(api('tokSub', 'getSummary', { menuId: m.menuId }).error, /小林 發布的，只有他能管理/);
+  assert.match(api('tokSub', 'setPaid', { menuId: m.menuId, userId: SUB, paid: true }).error, /只有他能管理/);
+  assert.match(api('tokSub', 'closeMenu', { menuId: m.menuId }).error, /只有他能管理/);
+  assert.match(api('tokSub', 'pushMenu', { menuId: m.menuId, groupId: 'Cx' }).error, /只有他能管理/);
+  assert.ok(api('tokOwner', 'getSummary', { menuId: r2.menu.menuId }).ok, '主管理員看得到別人的');
+  const lm = api('tokOwner', 'listMenus').menus.find(x => x.menuId === r2.menu.menuId);
+  assert.strictEqual(lm.payOwner, SUB);
+  assert.strictEqual(lm.payOwnerName, '林阿華（阿華）');
+  assert.ok(api('tokSub', 'closeMenu', { menuId: r2.menu.menuId }).ok, '自己的可以結單');
   assert.match(api('tokSub', 'listAdmins').error, /只有主管理員/);
   assert.match(api('tokSub', 'addAdmin', { userId: A }).error, /只有主管理員/);
   assert.strictEqual(api('tokSub', 'me').isOwner, false);
@@ -110,4 +120,18 @@ test('修改歷史菜單：只能改已截止的；改完店家不會變常用�
   assert.ok(!gas.sheets.Stores || gas.sheets.Stores.data.length <= 1, '沒有變成常用店家');
   assert.match(api('tokA', 'updateMenu', edit).error, /只有管理員/);
   assert.match(api('tokOwner', 'updateMenu', Object.assign({}, edit, { items: [] })).error, /至少要有一個品項/);
+});
+
+test('快取：超過 100KB 的資料切成幾塊存，讀回來一樣；切太多塊就不存', () => {
+  const { gas } = setup();
+  const ctx = loadBackend(gas.globals);
+  const big = { list: Array.from({ length: 3000 }, (_, i) => ({ id: i, name: '品項名稱' + i, desc: 'x'.repeat(60) })) };
+  assert.ok(JSON.stringify(big).length > 200000);
+  ctx.cachePutJson_('k_big', big, 60);
+  assert.strictEqual(JSON.stringify(ctx.cacheGetJson_('k_big')), JSON.stringify(big));
+  ctx.cachePutJson_('k_small', { a: 1 }, 60);
+  assert.strictEqual(JSON.stringify(ctx.cacheGetJson_('k_small')), '{"a":1}');
+  const huge = { s: 'y'.repeat(95000 * 12) };
+  ctx.cachePutJson_('k_huge', huge, 60);
+  assert.strictEqual(ctx.cacheGetJson_('k_huge'), null);
 });

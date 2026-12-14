@@ -54,7 +54,9 @@ function makeGas({ props = {}, fetchHandler }) {
         getProperties: () => Object.assign({}, props)
       })
     },
-    CacheService: { getScriptCache: () => ({ get: k => (k in cache ? cache[k] : null), put: (k, v) => { cache[k] = String(v); }, remove: k => { delete cache[k]; } }) },
+    CacheService: { getScriptCache: () => ({ get: k => (k in cache ? cache[k] : null), put: (k, v) => { if (String(v).length > 100000) throw new Error('快取值超過 100KB'); cache[k] = String(v); }, remove: k => { delete cache[k]; },
+      getAll: ks => { const o = {}; ks.forEach(k => { if (k in cache) o[k] = cache[k]; }); return o; },
+      putAll: (obj) => { Object.keys(obj).forEach(k => { if (String(obj[k]).length > 100000) throw new Error('快取值超過 100KB'); cache[k] = String(obj[k]); }); } }) },
     LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
     ContentService: { MimeType: { JSON: 'json' }, createTextOutput: s => ({ content: s, setMimeType() { return this; } }) },
     Utilities: {

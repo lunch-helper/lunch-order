@@ -273,11 +273,34 @@ function sheet_(name, headers) {
 
 /* ---- 快取（CacheService）：常讀、少寫的資料。寫入時一定要呼叫 dropCache_ ---- */
 var CACHE_MAX_ = 95000; // CacheService 一個值最多 100KB
+/*
+ * 一個快取值最多 100KB：太大的切成好幾塊存（key、key#1、key#2…），第一塊開頭記「~塊數~」。
+ * 以前超過就整個不存，菜單一多就每次都要讀試算表。
+ */
+var CACHE_CHUNKS_ = 10;
 function cacheGetJson_(key) {
-  try { var v = CacheService.getScriptCache().get(key); return v ? JSON.parse(v) : null; } catch (e) { return null; }
+  try {
+    var c = CacheService.getScriptCache(), v = c.get(key);
+    if (!v) return null;
+    var m = /^~(\d+)~/.exec(v);
+    if (!m) return JSON.parse(v);
+    var n = Number(m[1]), keys = [];
+    for (var i = 1; i < n; i++) keys.push(key + '#' + i);
+    var got = c.getAll(keys), s = v.slice(m[0].length);
+    for (var j = 0; j < keys.length; j++) { if (got[keys[j]] == null) return null; s += got[keys[j]]; }
+    return JSON.parse(s);
+  } catch (e) { return null; }
 }
 function cachePutJson_(key, obj, sec) {
-  try { var t = JSON.stringify(obj); if (t.length < CACHE_MAX_) CacheService.getScriptCache().put(key, t, sec); } catch (e) {}
+  try {
+    var t = JSON.stringify(obj), c = CacheService.getScriptCache();
+    if (t.length < CACHE_MAX_) { c.put(key, t, sec); return; }
+    var n = Math.ceil(t.length / CACHE_MAX_);
+    if (n > CACHE_CHUNKS_) return;
+    var all = {};
+    for (var i = 0; i < n; i++) all[i ? key + '#' + i : key] = (i ? '' : '~' + n + '~') + t.slice(i * CACHE_MAX_, (i + 1) * CACHE_MAX_);
+    c.putAll(all, sec);
+  } catch (e) {}
 }
 /**
  * 清掉快取。用「版本號」的方式：版本號換掉，舊的快取就再也不會被讀到；
@@ -450,6 +473,11 @@ function publicMenu_(m, now) {
 }
 /** 誰收這份菜單的錢：發布的人（舊菜單沒記就算第一位主管理員） */
 function payOwnerOf_(m) { return (m && m.createdBy) || primaryOwner_(); }
+/** 統計、收錢、結單、重開、推播：發布的人和主管理員才能做 */
+function canManageMenu_(userId, m) { return isOwner_(userId) || payOwnerOf_(m) === userId; }
+function assertManage_(user, m) {
+  if (m && !canManageMenu_(user.userId, m)) throw new Error('這份菜單是 ' + (personName_(payOwnerOf_(m)) || '其他管理員') + ' 發布的，只有他能管理');
+}
 
 /* ------------------------------------------------------------------ */
 /* LIFF API                                                            */
@@ -514,20 +542,21 @@ function handleAction_(action, user, admin, req) {
     switch (action) {
       case 'extractMenu': return apiExtractMenu_(req);
       case 'publishMenu': return apiPublishMenu_(user, req);
-      case 'closeMenu': return apiSetStatus_(req, 'closed');
-      case 'reopenMenu': return apiSetStatus_(req, 'open');
+      case 'closeMenu': return apiSetStatus_(user, req, 'closed');
+      case 'reopenMenu': return apiSetStatus_(user, req, 'open');
       case 'hideMenu': return apiHideMenu_(req);
-      case 'getSummary': return apiGetSummary_(req);
-      case 'setPaid': return apiSetPaid_(req);
+      case 'getSummary': return apiGetSummary_(user, req);
+      case 'setPaid': return apiSetPaid_(user, req);
       case 'listMenus': return apiListMenus_();
       case 'listGroups': return apiListGroups_();
-      case 'pushMenu': return apiPushMenu_(req);
+      case 'pushMenu': return apiPushMenu_(user, req);
       case 'savePayMethod': return apiSavePayMethod_(user, req);
       case 'deletePayMethod': return apiDeletePayMethod_(user, req);
       case 'listStores': return apiListStores_();
       case 'saveStore': return apiSaveStore_(req);
       case 'deleteStore': return apiDeleteStore_(req);
       case 'updateMenu': return apiUpdateMenu_(req);
+      case 'adminData': return apiAdminData_(user, admin, req);
     }
     if (!isOwner_(user.userId)) throw new Error('只有主管理員可以管理管理員');
     switch (action) {
@@ -599,6 +628,13 @@ function payOwnersFor_(user, admin, menuList) {
   if (admin) owners[user.userId] = true;
   (menuList.menus || []).forEach(function (x) { if (x.myOrder && x.menu) owners[x.menu.payOwner] = true; });
   return owners;
+}
+/** 管理頁要的資料一次給（以前分 4 次呼叫，每次都要多付 1.5～2.5 秒的固定成本） */
+function apiAdminData_(user, admin, req) {
+  return {
+    ok: true, menus: apiListMenus_().menus, stores: apiListStores_().stores, groups: apiListGroups_().groups,
+    payMethods: visiblePays_(user, admin, apiGetMenu_(user, admin, req), true)
+  };
 }
 function visiblePays_(user, admin, menuList, lazy) {
   var owners = payOwnersFor_(user, admin, menuList);
@@ -1200,17 +1236,19 @@ function apiPublishMenu_(user, req) {
   return { ok: true, menu: publicMenu_(menu, Date.now()), push: push, liffUrl: liffUrl_(menu.menuId) };
 }
 
-function apiPushMenu_(req) {
+function apiPushMenu_(user, req) {
   var m = menuById_(req.menuId);
   if (!m) throw new Error('目前沒有菜單');
+  assertManage_(user, m);
   if (!req.groupId) throw new Error('請選擇群組');
   return { ok: true, push: pushMenuTo_(String(req.groupId), m) };
 }
 
-function apiSetStatus_(req, status) {
+function apiSetStatus_(user, req, status) {
   return withLock_(function () {
     var m = menuById_(req.menuId, true);
     if (!m) throw new Error('找不到菜單');
+    assertManage_(user, m);
     var sh = sheet_(SHEET_MENUS, MENU_HEADERS);
     if (status === 'open') {
       var cutoff = req.cutoff ? parseCutoff_(req.cutoff) : m.cutoff;
@@ -1231,14 +1269,16 @@ function summaryFor_(m) {
   return { summary: s, callText: buildCallText_(m, s) };
 }
 
-function apiGetSummary_(req) {
+function apiGetSummary_(user, req) {
   var m = menuById_(req.menuId);
   if (!m) return { ok: true, menu: null };
+  assertManage_(user, m);
   var r = summaryFor_(m);
   return { ok: true, menu: publicMenu_(m, Date.now()), summary: r.summary, callText: r.callText };
 }
 
-function apiSetPaid_(req) {
+function apiSetPaid_(user, req) {
+  assertManage_(user, menuById_(req.menuId));
   return withLock_(function () {
     var o = ordersFor_(req.menuId).filter(function (x) { return x.userId === String(req.userId); })[0];
     if (!o) throw new Error('找不到這個人的訂單');
@@ -1302,7 +1342,8 @@ function apiListMenus_() {
   return {
     ok: true,
     menus: menus.map(function (m) {
-      return { menuId: m.menuId, store: m.store, cutoff: m.cutoff, cutoffText: formatTime_(m.cutoff), open: menuIsOpen_(m, now), hidden: !!m.hidden, groupId: m.groupId || '' };
+      return { menuId: m.menuId, store: m.store, cutoff: m.cutoff, cutoffText: formatTime_(m.cutoff), open: menuIsOpen_(m, now), hidden: !!m.hidden, groupId: m.groupId || '',
+        payOwner: payOwnerOf_(m), payOwnerName: personName_(payOwnerOf_(m)) || '管理員' };
     })
   };
 }
@@ -1403,7 +1444,9 @@ function handleEvent_(ev) {
     if (!isAdmin_(src.userId)) return reply_(ev.replyToken, [textMsg_('只有管理員可以看統計喔。')]);
     // 在群組裡只列這個群組的菜單（和不分群組的），不要把家裡的菜單貼到公司群組
     var act = activeMenus_(src.type === 'user' ? recentMenus_() : menusForSource_(src, recentMenus_()), Date.now());
-    if (!act.length) return reply_(ev.replyToken, [textMsg_('還沒有任何菜單。')]);
+    // 一般管理員只看自己發布的，主管理員看全部
+    act = act.filter(function (m) { return canManageMenu_(src.userId, m); });
+    if (!act.length) return reply_(ev.replyToken, [textMsg_('還沒有你發布的菜單。')]);
     // 每份菜單一則訊息（LINE 一次回覆最多 5 則）
     return reply_(ev.replyToken, act.slice(0, 5).map(function (cm) {
       var r = summaryFor_(cm);

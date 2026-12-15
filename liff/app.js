@@ -8,7 +8,7 @@
   var $sheet = document.getElementById('sheet');
 
 
-  var APP_BUILD = '20261214-own';
+  var APP_BUILD = '20261215-photos';
   var pickerPending_ = false;
 
   /* ---------------- 除錯紀錄（給 iPhone 拍照問題用） ---------------- */
@@ -74,7 +74,7 @@
     });
   });
   document.addEventListener('click', function (ev) {
-    var lab = ev.target.closest && ev.target.closest('label[for=photoInput],label[for=storePhotoInput],label[for=payImageInput]');
+    var lab = ev.target.closest && ev.target.closest('label[for=photoInput],label[for=storePhotoInput],label[for=payImageInput],label[for=itemPhotoInput]');
     if (lab) { pickerPending_ = true; dbg_('點了照片按鈕 → ' + lab.getAttribute('for')); }
   }, true);
 
@@ -85,7 +85,8 @@
     draft: null, photo: null, extracting: false, extractStart: 0, publishing: false, published: null,
     groups: [], menus: [], sumMenuId: '', sum: null, sumLoading: false,
     stores: [], storeEdit: null, publishedStore: null, savedStoreMsg: '',
-    payMethods: null, payLoading: false, payBusy: false, payEdit: null, copyingMenu: ''
+    payMethods: null, payLoading: false, payBusy: false, payEdit: null, copyingMenu: '',
+    itemPhotos: [], photoTarget: null, photoUploading: ''
   };
 
   /* ---------------- 工具 ---------------- */
@@ -253,6 +254,7 @@
   function applyBoot_(r, fromCache) {
     S.user = r.user; S.isAdmin = r.isAdmin; S.isOwner = !!r.isOwner;
     S.stale = !!fromCache;
+    if (r.itemPhotos) S.itemPhotos = r.itemPhotos;
     applyMenuList_(r, deepMenuId_());
     if (r.payMethods) setPayMethods_(r.payMethods);
     if (r.admin) {
@@ -630,6 +632,7 @@
           return '<span>' + esc(o.name) + (o.add ? ' <b>' + (o.add > 0 ? '+' : '') + o.add + '</b>' : '') + '</span>';
         }).join('') + '</div>' : '') + '</div>' +
         '<div class="price">' + (it.price === null ? '時價' : money(it.price)) + '</div>' +
+        photoThumb_(photoFor_(m.store, it.name), 'ithumb', ' data-act="pick" data-id="' + esc(it.id) + '"') +
         '<button class="addbtn' + (counts[it.id] ? ' has' : '') + '" data-act="pick" data-id="' + esc(it.id) + '"' + (m.open ? '' : ' disabled') + ' aria-label="加入 ' + esc(it.name) + '">' + icon('plus') +
         (counts[it.id] ? '<span class="badge">' + counts[it.id] + '</span>' : '') + '</button></div>';
     });
@@ -665,6 +668,130 @@
       (S.isAdmin ? '・<a href="#" data-act="perf">速度紀錄</a>' : '') + '</p>';
   }
 
+  /* ----- 品項照片 ----- */
+  /*
+   * 照片清單（S.itemPhotos，不含圖片）開頁就有；圖片用 getItemPhotos 拿，存在手機裡（photoId＋版本 v）。
+   * 用「店名＋品名」（去空白、不分大小寫）對應，跟後端 photoKey_ 一樣。
+   */
+  var ITEMIMG_KEY = 'lunch_itemimg_v1', ITEMIMG_MAX = 2000000;
+  var itemImgMem_ = null, itemImgWant_ = {}, itemImgBusy_ = false;
+  function photoKey_(s) { return String(s || '').replace(/\s+/g, '').toLowerCase(); }
+  function photoFor_(store, item) {
+    var sk = photoKey_(store), ik = photoKey_(item);
+    if (!sk || !ik) return null;
+    return (S.itemPhotos || []).filter(function (p) { return p.store === sk && p.item === ik; })[0] || null;
+  }
+  function itemImgCache_() {
+    if (!itemImgMem_) { try { itemImgMem_ = JSON.parse(localStorage.getItem(ITEMIMG_KEY) || '{}') || {}; } catch (e) { itemImgMem_ = {}; } }
+    return itemImgMem_;
+  }
+  function saveItemImgCache_() {
+    var c = itemImgCache_(), ids = Object.keys(c), total = 0;
+    ids.sort(function (a, b) { return (c[b].t || 0) - (c[a].t || 0); });
+    ids.forEach(function (id) { total += (c[id].d || '').length; if (total > ITEMIMG_MAX) delete c[id]; });
+    try { localStorage.setItem(ITEMIMG_KEY, JSON.stringify(c)); }
+    catch (e) { itemImgMem_ = {}; try { localStorage.removeItem(ITEMIMG_KEY); } catch (e2) {} }
+  }
+  /** 有就回傳圖片；沒有就排隊去拿，拿到後把畫面上同一張的位置補上 */
+  function itemImg_(p) {
+    var c = itemImgCache_()[p.id];
+    if (c && c.v === p.v) return c.d;
+    itemImgWant_[p.id] = true;
+    setTimeout(fetchItemImgs_, 0);
+    return '';
+  }
+  function fetchItemImgs_() {
+    if (itemImgBusy_) return;
+    var ids = Object.keys(itemImgWant_).slice(0, 8);
+    if (!ids.length) return;
+    itemImgBusy_ = true;
+    api('getItemPhotos', { ids: ids }).then(function (r) {
+      var c = itemImgCache_(), now = Date.now();
+      ids.forEach(function (id) { delete itemImgWant_[id]; });
+      (r.photos || []).forEach(function (p) {
+        c[p.id] = { v: p.v, d: p.image, t: now };
+        var els = document.querySelectorAll('[data-photo="' + p.id + '"]');
+        for (var i = 0; i < els.length; i++) { els[i].classList.remove('loading'); els[i].innerHTML = '<img alt="" src="' + p.image + '">'; }
+      });
+      saveItemImgCache_();
+    }).catch(function () {
+      ids.forEach(function (id) { delete itemImgWant_[id]; });
+    }).then(function () {
+      itemImgBusy_ = false;
+      if (Object.keys(itemImgWant_).length) setTimeout(fetchItemImgs_, 0);
+    });
+  }
+  function photoThumb_(p, cls, attrs) {
+    if (!p) return '';
+    var d = itemImg_(p);
+    return '<span class="' + cls + (d ? '' : ' loading') + '" data-photo="' + esc(p.id) + '"' + (attrs || '') + '>' + (d ? '<img alt="" src="' + d + '">' : '') + '</span>';
+  }
+  function canEditPhoto_(p) { return !!p && (S.isAdmin || (S.user && p.by === S.user.userId)); }
+  function photoLabel_(text, store, item, menuId, cls) {
+    return '<label class="' + (cls || 'btn sm') + '" for="itemPhotoInput" data-act="photoFor" data-store="' + esc(store || '') + '" data-item="' + esc(item || '') + '"' +
+      (menuId ? ' data-menu="' + esc(menuId) + '"' : '') + '>' + text + '</label>';
+  }
+  /** 選規格視窗上方：大圖＋誰提供；沒照片就給「加照片」 */
+  function pickPhotoHtml_(it) {
+    var m = S.menu, p = photoFor_(m.store, it.name);
+    var busy = S.photoUploading === photoKey_(m.store) + '/' + photoKey_(it.name);
+    if (!p) {
+      return '<div class="pickphoto-add">' + (busy ? '<span class="spinner inline"></span> 上傳中…' :
+        photoLabel_(icon('camera') + '幫這個品項加照片', m.store, it.name, m.menuId, 'btn sm ghost')) + '</div>';
+    }
+    return photoThumb_(p, 'pickphoto') + '<div class="photoby muted small">' +
+      (p.byName ? '照片由 ' + esc(p.byName) + ' 提供' : '') +
+      (busy ? ' <span class="spinner inline"></span> 上傳中…' : canEditPhoto_(p) ?
+        photoLabel_('換照片', m.store, it.name, m.menuId, 'linkbtn') + '<a href="#" class="linkbtn danger" data-act="delItemPhoto" data-id="' + esc(p.id) + '">刪除</a>' : '') + '</div>';
+  }
+  /** 管理員的品項列表：相機（沒照片）或小縮圖（有照片，點了換） */
+  function editorPhotoHtml_(scope, it) {
+    var tg = editTarget_(scope), store = scope === 'store' ? (tg && tg.name) : (tg && tg.store);
+    var p = photoFor_(store, it.name);
+    var busy = S.photoUploading && S.photoUploading === photoKey_(store) + '/' + photoKey_(it.name);
+    if (busy) return '<span class="iconbtn"><span class="spinner inline"></span></span>';
+    if (!p) return photoLabel_(icon('camera'), store, it.name, '', 'iconbtn photo');
+    return '<span class="photowrap">' + photoLabel_(photoThumb_(p, 'ethumb'), store, it.name, '', 'iconbtn photo has') +
+      '<button class="photodel" data-act="delItemPhoto" data-id="' + esc(p.id) + '" aria-label="刪除照片">' + icon('x') + '</button></span>';
+  }
+  /** 按了「加照片」：記下要加給誰；店名或品名沒填就不開相機 */
+  function photoFor__(ev, el) {
+    var store = cleanText_(el.dataset.store || ''), item = cleanText_(el.dataset.item || '');
+    if (!store || !item) { ev.preventDefault(); toast('請先填好店名和品名，再加照片'); return; }
+    if (S.photoUploading) { ev.preventDefault(); toast('上一張照片還在上傳，請稍等'); return; }
+    S.photoTarget = { store: store, item: item, menuId: el.dataset.menu || '' };
+    pickerPending_ = true;
+  }
+  function uploadItemPhoto_(file) {
+    var t = S.photoTarget;
+    if (!t) return;
+    var key = photoKey_(t.store) + '/' + photoKey_(t.item);
+    S.photoUploading = key; rerenderPhoto_();
+    compressItemPhoto_(file).then(function (d) {
+      var req = { item: t.item, imageData: d };
+      if (t.menuId) req.menuId = t.menuId; else req.store = t.store;
+      return api('saveItemPhoto', req).then(function (r) {
+        S.itemPhotos = r.itemPhotos || S.itemPhotos;
+        var p = photoFor_(t.store, t.item);
+        if (p) { itemImgCache_()[p.id] = { v: p.v, d: d, t: Date.now() }; saveItemImgCache_(); }
+        toast('📷 已加上照片');
+      });
+    }).catch(function (e) { toast('❌ ' + e.message, 5000); }).then(function () {
+      S.photoUploading = ''; S.photoTarget = null; rerenderPhoto_();
+    });
+  }
+  function deleteItemPhoto_(id) {
+    if (!confirm('確定刪除這張照片？')) return;
+    api('deleteItemPhoto', { photoId: id }).then(function (r) {
+      S.itemPhotos = r.itemPhotos || []; delete itemImgCache_()[id]; saveItemImgCache_();
+      toast('已刪除照片'); rerenderPhoto_();
+    }).catch(function (e) { toast(e.message, 4000); });
+  }
+  function rerenderPhoto_() {
+    if (pick && sheetOpen_()) renderPick();
+    render();
+  }
+
   /* ----- 選品項的底部視窗 ----- */
   var pick = null;
   function openPick(id) {
@@ -679,7 +806,8 @@
   }
   function renderPick() {
     var it = pick.it;
-    var h = '<div class="sheet"><button class="close" data-act="closeSheet" aria-label="關閉">' + icon('x') + '</button><h3>' + esc(it.name) + '</h3>' +
+    var h = '<div class="sheet"><button class="close" data-act="closeSheet" aria-label="關閉">' + icon('x') + '</button>' +
+      pickPhotoHtml_(it) + '<h3>' + esc(it.name) + '</h3>' +
       '<div class="sheetprice">' + (it.price === null ? '時價（金額以店家為準）' : money(it.price)) + '</div>' +
       (it.desc ? '<div class="sheetdesc">' + esc(it.desc) + '</div>' : '');
     if (it.options && it.options.length) {
@@ -1237,6 +1365,7 @@
     return api('adminData', { lazyPayImages: true, menuId: S.menu && S.menu.menuId }).then(function (r) {
       S.menus = r.menus || []; S.stores = r.stores || []; S.groups = r.groups || [];
       setPayMethods_(r.payMethods || []);
+      if (r.itemPhotos) S.itemPhotos = r.itemPhotos;
       S.adminLoadedAt = Date.now();
       pickSumMenu_(true);
       if (S.tab !== 'admin') return;
@@ -1323,6 +1452,7 @@
       h += '<div class="edit-item"><div class="r1">' +
         '<input class="txt" data-edit="name" data-i="' + i + '"' + sc + ' placeholder="品名" value="' + esc(it.name) + '">' +
         '<input class="txt" data-edit="price" data-i="' + i + '"' + sc + ' inputmode="numeric" placeholder="價格" value="' + (it.price == null ? '' : esc(it.price)) + '">' +
+        editorPhotoHtml_(scope, it) +
         '<button class="iconbtn" data-act="delItem" data-i="' + i + '"' + sc + ' aria-label="刪除這個品項" class="iconbtn danger">' + icon('trash') + '</button></div>' +
         '<div class="r2"><input class="txt" data-edit="category" data-i="' + i + '"' + sc + ' placeholder="分類" value="' + esc(it.category || '') + '">' +
         '<input class="txt" data-edit="optionsText" data-i="' + i + '"' + sc + ' placeholder="規格，例如：麵, 粄條, 手工麵疙瘩+10" value="' + esc(it.optionsText || '') + '"></div>' +
@@ -1334,6 +1464,7 @@
           return '<label><input type="checkbox" data-temp="' + t + '" data-i="' + i + '"' + sc + (drinkTemps_(it).indexOf(t) >= 0 ? ' checked' : '') + '> ' + t + '</label>';
         }).join(' ') + '</span>' : '') + '</div></div>';
     });
+    if (items.length) h += '<p class="muted small">' + icon('camera') + ' 按品項旁的相機可以加照片。照片用「店名＋品名」對應，店名或品名改了，原本的照片就對不上。</p>';
     if (items.length) h += '<p class="muted small">「套餐附飲料」填飲料名稱和價格（例如：錫蘭紅茶 25），點套餐的人可以選冰溫熱，也能換別的飲料或大杯，差價自動加上（換的那杯價格 − 這裡填的價格）。</p>';
     h += '<button class="btn block" data-act="addItem"' + sc + '>' + icon('plus') + '新增品項</button>' +
       (items.length ? '<button class="btn ghost danger sm" style="margin-top:8px" data-act="clearItems"' + sc + '>' + icon('trash') + '清空全部品項</button>' : '') + '</div>';
@@ -1905,22 +2036,25 @@
     }).catch(function (err) { toast(err.message, 4000); });
   }
   /** 把收款圖縮小成 JPEG，確保大小在上傳限制內（約 110KB 以內） */
-  function compressPayImage(file) {
+  function compressPayImage(file) { return compressImage_(file, 640, 110000, 130000, '圖片太複雜，壓縮後還是太大，請裁切成只剩 QR code 再試一次'); }
+  /** 品項照片：最長邊 480px、60KB 以內 */
+  function compressItemPhoto_(file) { return compressImage_(file, 480, 60000, 88000, '照片壓縮後還是太大，請換一張或裁切後再試'); }
+  function compressImage_(file, maxSide, limit, hardLimit, tooBig) {
     return new Promise(function (resolve, reject) {
       var url = URL.createObjectURL(file), img = new Image();
       img.onload = function () {
-        var max = 640, q = 0.85, out = '';
+        var max = maxSide, q = 0.85, out = '';
         for (var i = 0; i < 12; i++) {
           var scale = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
           var w = Math.max(1, Math.round(img.naturalWidth * scale)), h = Math.max(1, Math.round(img.naturalHeight * scale));
           var c = document.createElement('canvas'); c.width = w; c.height = h;
           var ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h); ctx.drawImage(img, 0, 0, w, h);
           out = c.toDataURL('image/jpeg', q);
-          if (out.length <= 110000) break;
+          if (out.length <= limit) break;
           if (q > 0.55) q -= 0.1; else max = Math.round(max * 0.8);
         }
         URL.revokeObjectURL(url);
-        if (out.length > 130000) reject(new Error('圖片太複雜，壓縮後還是太大，請裁切成只剩 QR code 再試一次'));
+        if (out.length > hardLimit) reject(new Error(tooBig));
         else resolve(out);
       };
       img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('讀不到這張圖片，請改用 JPG 或 PNG')); };
@@ -2371,6 +2505,8 @@
         if (S.tab === 'admin') enterAdmin();
         closeSheet(); render(); window.scrollTo(0, 0); break;
       case 'pick': openPick(el.dataset.id); break;
+      case 'photoFor': photoFor__(ev, el); break;
+      case 'delItemPhoto': deleteItemPhoto_(el.dataset.id); break;
       case 'opt': pick.option = el.dataset.v; pick.note = document.getElementById('pickNote').value; renderPick(); break;
       case 'sweet': pick.note = document.getElementById('pickNote').value; pick.sweet = pick.sweet === el.dataset.v ? '' : el.dataset.v; renderPick(); break;
       case 'addon':
@@ -2529,6 +2665,9 @@
       tga.dirty = true; saveEditTarget_(t.dataset.scope); render();
     } else if (t.id === 'payLinePay' && S.payEdit) {
       S.payEdit.linePay = !!t.checked; render();
+    } else if (t.id === 'itemPhotoInput') {
+      if (t.files && t.files[0]) uploadItemPhoto_(t.files[0]);
+      t.value = '';
     } else if (t.id === 'payImageInput' && t.files && t.files[0] && S.payEdit) {
       compressPayImage(t.files[0]).then(function (d) { S.payEdit.image = d; S.payEdit.imageChanged = true; S.payEdit.removeImage = false; render(); })
         .catch(function (e) { toast(e.message, 5000); });

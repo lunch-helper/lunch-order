@@ -14,7 +14,7 @@
  *   WEBHOOK_KEY                Webhook 網址用的密語（執行 generateWebhookKey 自動產生）
  * 選填：
  *   GEMINI_MODEL               預設 gemini-3.5-flash-lite（免費額度比較多）
- *   GEMINI_FALLBACK_MODEL      備援模型，預設 gemini-3.5-flash-lite；跟主要模型一樣時就沒有備援。填 off 關閉
+ *   GEMINI_FALLBACK_MODEL      備援模型，預設 gemini-flash-latest（主要模型就是它時改用 gemini-3.5-flash-lite）。填 off 關閉
  *   LOGIN_CHANNEL_ID           LINE Login channel ID（預設從 LIFF_ID 前半段取得）
  *   BOT_DESTINATION            Bot 的 userId（Uxxxx），設了會多檢查 webhook 的 destination 欄位
  */
@@ -551,6 +551,10 @@ function handleAction_(action, user, admin, req) {
       case 'getPayInfo': return apiGetPayInfo_(user, admin, req);
       case 'getPayImages': return apiGetPayImages_(user, admin, req);
       case 'claimPaid': return apiClaimPaid_(user, req);
+      // 品項照片：大家都能傳；換、刪只有管理員和原上傳者
+      case 'getItemPhotos': return apiGetItemPhotos_(req);
+      case 'saveItemPhoto': return apiSaveItemPhoto_(user, admin, req);
+      case 'deleteItemPhoto': return apiDeleteItemPhoto_(user, admin, req);
     }
     if (!admin) throw new Error('只有管理員可以使用這個功能');
     switch (action) {
@@ -629,6 +633,7 @@ function apiBootstrap_(user, admin, req) {
   if (admin) {
     r.admin = { menus: apiListMenus_().menus, stores: apiListStores_().stores, groups: apiListGroups_().groups };
   }
+  r.itemPhotos = itemPhotoList_();
   return r;
 }
 
@@ -647,7 +652,7 @@ function payOwnersFor_(user, admin, menuList) {
 function apiAdminData_(user, admin, req) {
   return {
     ok: true, menus: apiListMenus_().menus, stores: apiListStores_().stores, groups: apiListGroups_().groups,
-    payMethods: visiblePays_(user, admin, apiGetMenu_(user, admin, req), true)
+    payMethods: visiblePays_(user, admin, apiGetMenu_(user, admin, req), true), itemPhotos: itemPhotoList_()
   };
 }
 function visiblePays_(user, admin, menuList, lazy) {
@@ -877,13 +882,15 @@ function geminiText_(data) {
  * 429（額度用完）絕不在同一個模型重試；每日額度用完的模型會記下來 30 分鐘，之後直接跳過。
  */
 var GEMINI_DEFAULT_MODEL = 'gemini-3.5-flash-lite';
-var GEMINI_DEFAULT_FALLBACK = 'gemini-3.5-flash-lite';
+// 備援預設用 Google 的別名 gemini-flash-latest（一定存在）；主要模型本身就是它時，備援改用 flash-lite
+var GEMINI_DEFAULT_FALLBACK = 'gemini-flash-latest';
+var GEMINI_SAFE_MODEL = 'gemini-flash-latest';
 
 function sleep_(ms) { Utilities.sleep(ms); }
 
 function geminiModels_() {
   var primary = prop_('GEMINI_MODEL', GEMINI_DEFAULT_MODEL);
-  var fb = prop_('GEMINI_FALLBACK_MODEL', GEMINI_DEFAULT_FALLBACK);
+  var fb = prop_('GEMINI_FALLBACK_MODEL', '') || (primary === GEMINI_DEFAULT_FALLBACK ? GEMINI_DEFAULT_MODEL : GEMINI_DEFAULT_FALLBACK);
   if (/^(off|none|no)$/i.test(fb)) fb = '';
   var list = [primary];
   if (fb && fb !== primary) list.push(fb);
@@ -990,6 +997,11 @@ function geminiErrorText_(attempts) {
     lines.push('找不到 Gemini 模型「' + last.model + '」，請檢查指令碼屬性 GEMINI_MODEL／GEMINI_FALLBACK_MODEL。');
   } else {
     lines.push('Gemini 呼叫失敗（' + last.code + '），請檢查 GEMINI_API_KEY 或模型設定，或先手動輸入品項。');
+  }
+  // 有模型名稱打錯（404），但主要原因是別的（例如忙碌）：另外提醒去改設定，不然備援永遠派不上用場
+  var bad = attempts.filter(function (a) { return a.kind === 'notfound'; }).map(function (a) { return a.model; });
+  if (bad.length && !/找不到 Gemini 模型/.test(lines[0])) {
+    lines.push('另外，模型名稱「' + bad.join('、') + '」不存在（Google 回 404），請到 Apps Script 的指令碼屬性把 GEMINI_MODEL／GEMINI_FALLBACK_MODEL 改成存在的模型，例如 ' + GEMINI_SAFE_MODEL + '。');
   }
   // 原始資訊（診斷用）
   var raw = attempts.filter(function (a) { return a.kind !== 'skip'; }).map(function (a) {
@@ -1133,6 +1145,8 @@ function geminiExtract_(b64, mime) {
       }
       if (r.code === 404) {
         attempts.push({ model: model, code: 404, kind: 'notfound', err: parseGeminiError_(r.body) });
+        // 模型名稱打錯（例如 gemini-3.5-flash-latest）：最後再用一定存在的別名試一次
+        if (models.indexOf(GEMINI_SAFE_MODEL) < 0) models.push(GEMINI_SAFE_MODEL);
         switchModel = true; break;
       }
       if (r.code === 400 && /api[_ ]?key not valid|API_KEY_INVALID|API key expired/i.test(r.body || '')) {
@@ -1878,6 +1892,107 @@ function apiDeletePayMethod_(user, req) {
     sheet_(SHEET_PAYS, PAY_HEADERS).deleteRow(m._row);
     dropCache_(PAYS_KEY_);
     return { ok: true, methods: myPays_(user), mine: true };
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* 品項照片（ItemPhotos 工作表）                                         */
+/* ------------------------------------------------------------------ */
+/*
+ * 一個品項一張照片，用「店名＋品名」（去空白、不分大小寫）對應：
+ * 品項編號每次發布都會重排，用名字對應，常用店家和每次發布的菜單都共用同一張。
+ * 圖片切成 2 格存（一格最多 5 萬字）。清單（不含圖片）很小，記在快取；圖片另外用 getItemPhotos 拿。
+ */
+var SHEET_ITEM_PHOTOS = 'ItemPhotos';
+var ITEM_PHOTO_HEADERS = ['photoId', 'store', 'item', 'uploadedBy', 'uploadedAt', 'img1', 'img2', 'byName'];
+var ITEM_PHOTOS_KEY_ = 'item_photos_v1';
+var ITEM_PHOTO_MAX_CHARS = PAY_IMAGE_CHUNK * 2;   // 約 65KB（網頁會先壓到 60KB 以內）
+var ITEM_PHOTO_DAILY = 30;                       // 一般人每天最多傳幾張
+
+function photoKey_(s) { return String(s || '').replace(/\s+/g, '').toLowerCase(); }
+
+function allItemPhotos_() {
+  return readRows_(SHEET_ITEM_PHOTOS, ITEM_PHOTO_HEADERS).filter(function (r) { return r.photoId; }).map(function (r) {
+    return {
+      photoId: String(r.photoId), store: String(r.store || ''), item: String(r.item || ''), uploadedBy: String(r.uploadedBy || ''),
+      uploadedAt: Number(r.uploadedAt) || 0, image: String(r.img1 || '').slice(1) + String(r.img2 || '').slice(1),
+      byName: String(r.byName || ''), _row: r._row
+    };
+  });
+}
+/** 給網頁的清單：{ id, store, item（都是對應用的 key）, v（版本）, by, byName }，不含圖片 */
+function itemPhotoList_() {
+  var key = verKey_(ITEM_PHOTOS_KEY_);
+  var hit = cacheGetJson_(key);
+  if (!hit) {
+    hit = allItemPhotos_().map(function (p) { return { id: p.photoId, store: p.store, item: p.item, v: p.uploadedAt, by: p.uploadedBy, lineName: p.byName }; });
+    cachePutJson_(key, hit, 21600);
+  }
+  return hit.map(function (p) {
+    return { id: p.id, store: p.store, item: p.item, v: p.v, by: p.by, byName: personName_(p.by, p.lineName) || p.lineName || '' };
+  });
+}
+
+function apiGetItemPhotos_(req) {
+  var want = {};
+  (Array.isArray(req.ids) ? req.ids : []).slice(0, 20).forEach(function (id) { want[String(id)] = true; });
+  return { ok: true, photos: allItemPhotos_().filter(function (p) { return want[p.photoId] && p.image; }).map(function (p) {
+    return { id: p.photoId, v: p.uploadedAt, image: p.image };
+  }) };
+}
+
+/** 一般人只能幫看得到的菜單裡的品項傳照片；管理員（編輯店家時）不用指定菜單 */
+function itemPhotoTarget_(user, admin, req) {
+  var store = cleanText_(req.store, 60), item = cleanText_(req.item, 60);
+  if (req.menuId) {
+    var m = menuById_(req.menuId);
+    if (!m) throw new Error('找不到菜單');
+    assertMenuAccess_(user, m);
+    var it = (m.items || []).filter(function (x) { return photoKey_(x.name) === photoKey_(item); })[0];
+    if (!it) throw new Error('這份菜單沒有這個品項');
+    return { store: photoKey_(m.store), item: photoKey_(it.name) };
+  }
+  if (!admin) throw new Error('請從點餐頁的品項加照片');
+  if (!store || !item) throw new Error('請先填好店名和品項名稱，再加照片');
+  return { store: photoKey_(store), item: photoKey_(item) };
+}
+
+function apiSaveItemPhoto_(user, admin, req) {
+  var s = String(req.imageData || '');
+  if (!/^data:image\/jpeg;base64,[A-Za-z0-9+\/=]+$/.test(s)) throw new Error('照片格式不對，請重新選一張');
+  if (s.length > ITEM_PHOTO_MAX_CHARS) throw new Error('照片太大了，請換一張或裁切後再試');
+  var t = itemPhotoTarget_(user, admin, req);
+  // 每日上限（管理員不限）
+  var cache = CacheService.getScriptCache();
+  var dayKey = 'ipday_' + user.userId + '_' + Math.floor((Date.now() + 8 * 3600e3) / 86400e3); // 台灣日期
+  var used = Number(cache.get(dayKey) || 0);
+  if (!admin && used >= ITEM_PHOTO_DAILY) throw new Error('今天已經傳了 ' + ITEM_PHOTO_DAILY + ' 張照片，明天再來吧');
+  return withLock_(function () {
+    var list = allItemPhotos_();
+    var cur = list.filter(function (p) { return p.store === t.store && p.item === t.item; })[0];
+    if (cur && !admin && cur.uploadedBy !== user.userId) throw new Error('這個品項已經有照片了，只有管理員或原本上傳的人可以換');
+    var now = Date.now(), sh = sheet_(SHEET_ITEM_PHOTOS, ITEM_PHOTO_HEADERS);
+    var chunks = splitChunks_(s, PAY_IMAGE_CHUNK);
+    var cells = [chunks[0] ? 'x' + chunks[0] : '', chunks[1] ? 'x' + chunks[1] : ''];
+    if (cur) {
+      sh.getRange(cur._row, 1, 1, 8).setValues([[cur.photoId, t.store, t.item, user.userId, now].concat(cells, [user.name || ''])]);
+    } else {
+      sh.appendRow(['ph' + now.toString(36) + Math.floor(Math.random() * 1296).toString(36), t.store, t.item, user.userId, now].concat(cells, [user.name || '']));
+    }
+    dropCache_(ITEM_PHOTOS_KEY_);
+    try { cache.put(dayKey, String(used + 1), 86400); } catch (e) {}
+    return { ok: true, itemPhotos: itemPhotoList_() };
+  });
+}
+
+function apiDeleteItemPhoto_(user, admin, req) {
+  return withLock_(function () {
+    var p = allItemPhotos_().filter(function (x) { return x.photoId === String(req.photoId || ''); })[0];
+    if (!p) throw new Error('找不到這張照片，可能已經刪掉了');
+    if (!admin && p.uploadedBy !== user.userId) throw new Error('只有管理員或上傳的人可以刪除這張照片');
+    sheet_(SHEET_ITEM_PHOTOS, ITEM_PHOTO_HEADERS).deleteRow(p._row);
+    dropCache_(ITEM_PHOTOS_KEY_);
+    return { ok: true, itemPhotos: itemPhotoList_() };
   });
 }
 

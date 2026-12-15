@@ -192,3 +192,31 @@ test('每日額度重置時間：11 月夏令時間在 UTC 9 點結束（當地 
   assert.strictEqual(ctx.pacificMidnightInTaipeiHour_(Date.UTC(2026, 2, 8, 9, 59)), 16);
   assert.strictEqual(ctx.pacificMidnightInTaipeiHour_(Date.UTC(2026, 2, 8, 10, 0)), 15);
 });
+
+test('備援模型名稱打錯（404）：主要 503 → 備援 404 → 自動改用 gemini-flash-latest 成功', () => {
+  const { api, calls } = setup((url) => {
+    const m = model(url);
+    if (m === 'gemini-3.5-flash-lite') return e503();
+    if (m === 'gemini-3.5-flash-latest') return [404, { error: { code: 404, status: 'NOT_FOUND', message: 'models/gemini-3.5-flash-latest is not found' } }];
+    return ok();
+  }, { GEMINI_MODEL: '', GEMINI_FALLBACK_MODEL: 'gemini-3.5-flash-latest' });
+  const r = api('extractMenu', { imageBase64: 'AAAA' });
+  assert.ok(r.ok, r.error);
+  assert.deepStrictEqual(calls(), ['gemini-3.5-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.5-flash-latest', 'gemini-flash-latest']);
+});
+
+test('備援名稱打錯而且全部失敗：訊息說忙碌，也提醒改模型名稱', () => {
+  const { api } = setup((url) => model(url) === 'gemini-3.5-flash-latest'
+    ? [404, { error: { code: 404, status: 'NOT_FOUND', message: 'not found' } }] : e503(),
+  { GEMINI_MODEL: '', GEMINI_FALLBACK_MODEL: 'gemini-3.5-flash-latest' });
+  const r = api('extractMenu', { imageBase64: 'AAAA' });
+  assert.match(r.error, /伺服器暫時無法使用/);
+  assert.match(r.error, /模型名稱「gemini-3\.5-flash-latest」不存在/);
+});
+
+test('沒設定備援時：預設備援是 gemini-flash-latest；主要模型就是它時改用 flash-lite', () => {
+  const a = setup((url) => model(url) === 'gemini-3.5-flash-lite' ? e503() : ok(), { GEMINI_MODEL: '' });
+  assert.ok(a.api('extractMenu', { imageBase64: 'AAAA' }).ok);
+  assert.deepStrictEqual(a.calls(), ['gemini-3.5-flash-lite', 'gemini-3.5-flash-lite', 'gemini-flash-latest']);
+  assert.strictEqual(JSON.stringify(setup(() => ok()).ctx.geminiModels_()), '["gemini-flash-latest","gemini-3.5-flash-lite"]');
+});

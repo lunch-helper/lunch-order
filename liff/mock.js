@@ -120,7 +120,32 @@
     if (!(d && d.lazyPayImages)) return list;
     return list.map(function (p) { return { ownerId: p.ownerId, payId: p.payId, label: p.label, note: p.note, hasImage: !!p.image, linePay: !!p.linePay, linePayName: p.linePayName || '', updatedAt: p.updatedAt }; });
   }
+  // 品項照片：假圖片用 SVG 色塊＋字
+  function fakePhoto(bg, emoji) {
+    return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360"><rect width="480" height="360" fill="' + bg + '"/><text x="240" y="220" font-size="150" text-anchor="middle">' + emoji + '</text></svg>');
+  }
+  function pkey(s) { return String(s || '').replace(/\s+/g, '').toLowerCase(); }
+  state.photos = [
+    { id: 'ph1', store: pkey('好味便當'), item: pkey('招牌雞腿飯'), v: now - 5000, by: 'Umockhua000000000000000000000000', byName: '林阿華（阿華）', image: fakePhoto('#FED7AA', '🍗') },
+    { id: 'ph2', store: pkey('好味便當'), item: pkey('排骨飯'), v: now - 4000, by: me.userId, byName: '小林', image: fakePhoto('#FDE68A', '🍖') }
+  ];
+  function photoList() { return state.photos.map(function (p) { return { id: p.id, store: p.store, item: p.item, v: p.v, by: p.by, byName: p.byName }; }); }
   var handlers = {
+    getItemPhotos: function (d) {
+      var ids = d.ids || [];
+      return { photos: state.photos.filter(function (p) { return ids.indexOf(p.id) >= 0; }).map(function (p) { return { id: p.id, v: p.v, image: p.image }; }) };
+    },
+    saveItemPhoto: function (d) {
+      var store = d.menuId ? byId(d.menuId).store : d.store;
+      var sk = pkey(store), ik = pkey(d.item), cur = state.photos.filter(function (p) { return p.store === sk && p.item === ik; })[0];
+      if (cur) { cur.image = d.imageData; cur.v = Date.now(); cur.by = me.userId; cur.byName = '小林'; }
+      else state.photos.push({ id: 'ph' + Date.now().toString(36), store: sk, item: ik, v: Date.now(), by: me.userId, byName: '小林', image: d.imageData });
+      return { itemPhotos: photoList() };
+    },
+    deleteItemPhoto: function (d) {
+      state.photos = state.photos.filter(function (p) { return p.id !== d.photoId; });
+      return { itemPhotos: photoList() };
+    },
     me: function () { return { user: me, isAdmin: true, isOwner: true }; },
     getMenu: function (d) {
       var list = activeMenus_(state.menus, Date.now(), d && d.menuId).map(function (m) { return { menu: pub(m), myOrder: mine(m) }; });
@@ -130,6 +155,7 @@
       var r = handlers.getMenu(d);
       r.payMethods = payList(d);
       r.admin = { menus: handlers.listMenus().menus, stores: handlers.listStores().stores, groups: state.groups };
+      r.itemPhotos = photoList();
       return r;
     },
     saveOrder: function (d) {
@@ -232,7 +258,7 @@
       return { methods: state.pays.filter(function (p) { return p.ownerId === me.userId; }), mine: true };
     },
     adminData: function (d) {
-      return { menus: handlers.listMenus().menus, stores: handlers.listStores().stores, groups: state.groups, payMethods: payList(d) };
+      return { menus: handlers.listMenus().menus, stores: handlers.listStores().stores, groups: state.groups, payMethods: payList(d), itemPhotos: photoList() };
     },
     updateMenu: function (d) {
       var m = byId(d.menuId);

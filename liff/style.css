@@ -414,8 +414,16 @@ pre.calltext{white-space:pre-wrap;background:var(--muted);border:1px solid var(-
 .ithumb.loading,.ethumb.loading,.pickphoto.loading{background:linear-gradient(90deg,var(--muted) 25%,#fff 50%,var(--muted) 75%);background-size:200% 100%;animation:shimmer 1.2s linear infinite}
 .pickphoto{width:calc(100% + 0px);aspect-ratio:4/3;max-height:260px;border-radius:var(--r-lg);margin:4px 0 6px}
 .photoby{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px}
-.pickphoto-add{margin:2px 0 8px}
-.pickphoto-add .btn{display:inline-flex;align-items:center;gap:6px}
+.pickphoto-add{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;width:100%;aspect-ratio:16/9;max-height:190px;margin:4px 0 10px;border:2px dashed #FDBA74;border-radius:var(--r-lg);background:var(--primary-tint);color:var(--primary-strong);cursor:pointer;text-align:center;padding:12px;transition:transform .15s,background-color .15s}
+.pickphoto-add .ic{width:40px;height:40px}
+.pickphoto-add b{font-size:16px}
+.pickphoto-add span{font-size:13px;color:var(--sub)}
+.pickphoto-add:active{transform:scale(.98);background:#FFEDD5}
+.pickphoto-add.busy{cursor:default;flex-direction:row;gap:8px}
+.iaddphoto{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;width:56px;height:56px;flex:none;border:1.5px dashed #FDBA74;border-radius:12px;background:var(--primary-tint);color:var(--primary-strong);font-size:11px;font-weight:700;cursor:pointer}
+.iaddphoto .ic{width:20px;height:20px}
+.iaddphoto:active{transform:scale(.96)}
+.iaddphoto.busy{cursor:default}
 .linkbtn{background:none;border:0;padding:0;color:var(--primary-strong);font-weight:700;text-decoration:underline;cursor:pointer;font-size:13px}
 .linkbtn.danger{color:#B91C1C}
 .iconbtn.photo{display:inline-flex;align-items:center;justify-content:center;cursor:pointer}

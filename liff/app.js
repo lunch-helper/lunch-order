@@ -8,7 +8,7 @@
   var $sheet = document.getElementById('sheet');
 
 
-  var APP_BUILD = '20261215-photos';
+  var APP_BUILD = '20261215-photo2';
   var pickerPending_ = false;
 
   /* ---------------- 除錯紀錄（給 iPhone 拍照問題用） ---------------- */
@@ -632,7 +632,7 @@
           return '<span>' + esc(o.name) + (o.add ? ' <b>' + (o.add > 0 ? '+' : '') + o.add + '</b>' : '') + '</span>';
         }).join('') + '</div>' : '') + '</div>' +
         '<div class="price">' + (it.price === null ? '時價' : money(it.price)) + '</div>' +
-        photoThumb_(photoFor_(m.store, it.name), 'ithumb', ' data-act="pick" data-id="' + esc(it.id) + '"') +
+        itemRowPhoto_(m, it) +
         '<button class="addbtn' + (counts[it.id] ? ' has' : '') + '" data-act="pick" data-id="' + esc(it.id) + '"' + (m.open ? '' : ' disabled') + ' aria-label="加入 ' + esc(it.name) + '">' + icon('plus') +
         (counts[it.id] ? '<span class="badge">' + counts[it.id] + '</span>' : '') + '</button></div>';
     });
@@ -726,6 +726,13 @@
     var d = itemImg_(p);
     return '<span class="' + cls + (d ? '' : ' loading') + '" data-photo="' + esc(p.id) + '"' + (attrs || '') + '>' + (d ? '<img alt="" src="' + d + '">' : '') + '</span>';
   }
+  /** 點餐頁品項列：有照片顯示縮圖；沒照片給相機鈕（截止後也能加，餐點送到才拍得到） */
+  function itemRowPhoto_(m, it) {
+    var p = photoFor_(m.store, it.name);
+    if (p) return photoThumb_(p, 'ithumb', ' data-act="pick" data-id="' + esc(it.id) + '"');
+    if (S.photoUploading === photoKey_(m.store) + '/' + photoKey_(it.name)) return '<span class="iaddphoto busy"><span class="spinner inline"></span></span>';
+    return photoLabel_(icon('camera') + '<span>加照片</span>', m.store, it.name, m.menuId, 'iaddphoto');
+  }
   function canEditPhoto_(p) { return !!p && (S.isAdmin || (S.user && p.by === S.user.userId)); }
   function photoLabel_(text, store, item, menuId, cls) {
     return '<label class="' + (cls || 'btn sm') + '" for="itemPhotoInput" data-act="photoFor" data-store="' + esc(store || '') + '" data-item="' + esc(item || '') + '"' +
@@ -736,8 +743,8 @@
     var m = S.menu, p = photoFor_(m.store, it.name);
     var busy = S.photoUploading === photoKey_(m.store) + '/' + photoKey_(it.name);
     if (!p) {
-      return '<div class="pickphoto-add">' + (busy ? '<span class="spinner inline"></span> 上傳中…' :
-        photoLabel_(icon('camera') + '幫這個品項加照片', m.store, it.name, m.menuId, 'btn sm ghost')) + '</div>';
+      return busy ? '<div class="pickphoto-add busy"><span class="spinner inline"></span><b>上傳中…</b></div>' :
+        photoLabel_(icon('camera') + '<b>拍張照片幫大家選</b><span>還沒有照片，拍照或從相簿選一張</span>', m.store, it.name, m.menuId, 'pickphoto-add');
     }
     return photoThumb_(p, 'pickphoto') + '<div class="photoby muted small">' +
       (p.byName ? '照片由 ' + esc(p.byName) + ' 提供' : '') +

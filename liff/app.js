@@ -8,7 +8,7 @@
   var $sheet = document.getElementById('sheet');
 
 
-  var APP_BUILD = '20261217-name';
+  var APP_BUILD = '20261223-copymenu';
   var pickerPending_ = false;
 
   /* ---------------- 除錯紀錄（給 iPhone 拍照問題用） ---------------- */
@@ -2121,6 +2121,13 @@
       seen[k] = true; return true;
     });
   }
+  /** 讀一份菜單的完整內容（品項、電話、備註）。不用 getSummary：統計只有發布者和主管理員能看，其他管理員會被擋 */
+  function fetchMenu_(menuId) {
+    return api('getMenu', { menuId: menuId }).then(function (r) {
+      var e = (r.menus || []).filter(function (x) { return x.menu && x.menu.menuId === menuId; })[0];
+      return { menu: e ? e.menu : null };
+    });
+  }
   /** 歷史菜單按「編輯」：用那份菜單的內容打開編輯頁，儲存後變成常用店家 */
   function editMenu(menuId) {
     if (!menuId || S.copyingMenu) return;
@@ -2134,7 +2141,7 @@
     };
     if (S.sum && S.sum.menu && S.sum.menu.menuId === menuId && S.sum.menu.items) return open(S.sum.menu);
     S.copyingMenu = menuId; render();
-    api('getSummary', { menuId: menuId }).then(function (r) {
+    fetchMenu_(menuId).then(function (r) {
       S.copyingMenu = '';
       if (!r.menu || !r.menu.items) { render(); return toast('找不到這份菜單'); }
       open(r.menu);
@@ -2284,8 +2291,7 @@
     if (!menuId || S.copyingMenu) return;
     if (S.sum && S.sum.menu && S.sum.menu.menuId === menuId && S.sum.menu.items) return copyMenuToDraft_(S.sum.menu);
     S.copyingMenu = menuId; render();
-    // getSummary 會回傳整份菜單（品項、電話、備註），舊版後端也有，不用更新 Apps Script
-    api('getSummary', { menuId: menuId }).then(function (r) {
+    fetchMenu_(menuId).then(function (r) {
       S.copyingMenu = '';
       if (!r.menu || !r.menu.items) { render(); return toast('找不到這份菜單'); }
       copyMenuToDraft_(r.menu);
@@ -2434,7 +2440,7 @@
     var fav = findStoreByName_(m.store);
     if (fav) return unfavStore(fav.storeId);
     S.favBusy = menuId; render();
-    var got = S.sum && S.sum.menu && S.sum.menu.menuId === menuId && S.sum.menu.items ? Promise.resolve({ menu: S.sum.menu }) : api('getSummary', { menuId: menuId });
+    var got = S.sum && S.sum.menu && S.sum.menu.menuId === menuId && S.sum.menu.items ? Promise.resolve({ menu: S.sum.menu }) : fetchMenu_(menuId);
     got.then(function (r) {
       var mm = r.menu;
       if (!mm || !mm.items) throw new Error('找不到這份菜單');

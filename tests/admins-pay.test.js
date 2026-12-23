@@ -70,6 +70,23 @@ test('管理員：只有主管理員能新增、移除；一般管理員能發�
   assert.match(api('tokSub', 'publishMenu', { store: '店', cutoff: future(), items: [{ name: '飯', price: 100 }] }).error, /只有管理員/);
 });
 
+test('一般管理員：讀得到別人發布的菜單內容（歷史菜單的發布、編輯、加入常用店家），可以用它再發布', () => {
+  const { api } = setup();
+  api('tokOwner', 'addAdmin', { userId: SUB, name: '阿華' });
+  const m = api('tokOwner', 'publishMenu', { store: '便當', phone: '0912345678', storeNotes: '注意', cutoff: future(), items: [{ name: '飯', price: 100 }] }).menu;
+  api('tokOwner', 'closeMenu', { menuId: m.menuId });
+  // 已截止、又有別份開放中：指定的那份還是要在
+  api('tokOwner', 'publishMenu', { store: '飲料', cutoff: future(), items: [{ name: '茶', price: 30 }] });
+  const got = api('tokSub', 'getMenu', { menuId: m.menuId }).menus.find(x => x.menu.menuId === m.menuId).menu;
+  assert.deepStrictEqual([got.store, got.phone, got.storeNotes, got.items[0].name, got.items[0].price], ['便當', '0912345678', '注意', '飯', 100]);
+  const r = api('tokSub', 'publishMenu', { store: got.store, phone: got.phone, cutoff: future(), items: got.items });
+  assert.ok(r.ok, r.error);
+  assert.strictEqual(r.menu.payOwner, SUB, '收款人是再發布的人');
+  // 網頁讀歷史菜單不能走 getSummary（會被擋）；只有統計頁可以用
+  const app = require('node:fs').readFileSync(require('node:path').join(__dirname, '../liff/app.js'), 'utf8');
+  assert.strictEqual((app.match(/api\('getSummary'/g) || []).length, 1);
+});
+
 test('收款方式：各管各的；付款卡看發布者的；舊資料算主管理員的；沒設定就沒有', () => {
   const { gas, api } = setup();
   // 舊資料：沒有 ownerId 欄

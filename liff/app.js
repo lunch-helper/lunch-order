@@ -8,7 +8,7 @@
   var $sheet = document.getElementById('sheet');
 
 
-  var APP_BUILD = '20261223-copymenu';
+  var APP_BUILD = '20261224-retry';
   var pickerPending_ = false;
 
   /* ---------------- 除錯紀錄（給 iPhone 拍照問題用） ---------------- */
@@ -161,28 +161,81 @@
     return new Promise(function (res, rej) {
       var s = document.createElement('script');
       s.src = src; s.charset = 'utf-8'; s.onload = res;
-      s.onerror = function () { rej(new Error('載入 LINE SDK 失敗，請檢查網路')); };
+      s.onerror = function () { var e = new Error('載入 LINE SDK 失敗，請檢查網路'); e.net = true; rej(e); };
       document.head.appendChild(s);
     });
   }
 
   /* ---------------- API ---------------- */
+  /* 斷線重試開始 */
+  /**
+   * 連線中斷（iPhone 顯示「Load failed」）的處理。
+   * 只有「重送也不會重複」的動作才自動重試；發布、推播這類可能已經做完，只提示先確認。
+   */
+  var RETRY_ACTIONS_ = ['login', 'bootstrap', 'getMenu', 'getSummary', 'adminData', 'listMenus', 'listStores', 'listGroups', 'listAdmins',
+    'getPayInfo', 'getPayImages', 'getItemPhotos', 'myHistory', 'saveOrder', 'claimPaid', 'setRealName'];
+  var NET_HINTS_ = {
+    saveOrder: '網路不穩，不確定有沒有送出',
+    claimPaid: '網路不穩，請再按一次',
+    setRealName: '網路不穩，請再試一次',
+    extractMenu: '連線中斷，AI 辨識沒有完成。請再按一次辨識',
+    publishMenu: '連線中斷，不確定有沒有發布成功。請先到「統計收錢」看有沒有這份菜單，沒有再重新發布',
+    pushMenu: '連線中斷，不確定有沒有推播成功。請先看群組有沒有收到，再決定要不要重推'
+  };
+  var NET_WAIT_ = [800, 2000];
+  /** fetch 斷線一定是 TypeError；訊息會跟著手機語言變，所以不看文字 */
+  function isNetError_(e) { return !!e && (e.net === true || e.name === 'TypeError' || e.name === 'AbortError'); }
+  function netError_(action) {
+    var e = new Error(NET_HINTS_[action] || (RETRY_ACTIONS_.indexOf(action) >= 0 ? '網路不穩，連線失敗，請再試一次' : '連線中斷，不確定有沒有完成。請重新整理確認後，再決定要不要重按'));
+    e.net = true;
+    return e;
+  }
+  /** 切到別的 App 時先不重試，回到點餐頁再試 */
+  function whenVisible_() {
+    if (document.visibilityState !== 'hidden') return Promise.resolve();
+    return new Promise(function (res) {
+      document.addEventListener('visibilitychange', function f() {
+        if (document.visibilityState === 'hidden') return;
+        document.removeEventListener('visibilitychange', f); res();
+      });
+    });
+  }
+  /** once(n)：送一次，n 是第幾次（從 0 開始）。重試過才收到的錯誤會標 retried */
+  function netRetry_(action, once) {
+    var max = RETRY_ACTIONS_.indexOf(action) >= 0 ? NET_WAIT_.length : 0;
+    var go = function (n) {
+      var t0 = Date.now();
+      return once(n).catch(function (e) {
+        if (!isNetError_(e)) { if (n && e && typeof e === 'object') e.retried = true; throw e; }
+        logNetFail_(action, Date.now() - t0, n);
+        if (n >= max) throw netError_(action);
+        return whenVisible_().then(function () {
+          return new Promise(function (res) { setTimeout(res, NET_WAIT_[n]); });
+        }).then(function () { return go(n + 1); });
+      });
+    };
+    return go(0);
+  }
+  /* 斷線重試結束 */
   function api(action, data) {
+    return netRetry_(action, function (n) { return apiOnce_(action, data, n); });
+  }
+  function apiOnce_(action, data, n) {
     if (MOCK) {
       var t0 = Date.now();
       return window.MockApi.call(action, data).then(function (j) { if (j._t) logPerf_(action, Date.now() - t0 + 1300, j._t); return j; });
     }
-    if (liffReady) return liffReady.then(function () { return apiNow_(action, data); });
-    return apiNow_(action, data);
+    if (liffReady) return liffReady.then(function () { return apiNow_(action, data, n); });
+    return apiNow_(action, data, n);
   }
-  function apiNow_(action, data) {
+  function apiNow_(action, data, n) {
     var body = Object.assign({ action: action, accessToken: window.liff.getAccessToken() }, data || {});
     var text = JSON.stringify(body), t0 = Date.now();
     // 用 text/plain 送 POST：瀏覽器不會先送 OPTIONS 預檢，Apps Script 才不會有 CORS 問題。
     // Apps Script 會回 302 轉址到 googleusercontent.com，fetch 預設會自動跟過去。
     // 送訂單、我付了：畫面先顯示成功，keepalive 讓頁面被關掉時請求還會送完
     var opt = { method: 'POST', redirect: 'follow', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: text };
-    if ((action === 'saveOrder' || action === 'claimPaid') && text.length < 60000) opt.keepalive = true;
+    if (!n && (action === 'saveOrder' || action === 'claimPaid') && text.length < 60000) opt.keepalive = true;
     return fetch(CFG.API_URL, opt).then(function (r) {
       if (!r.ok) throw new Error('伺服器錯誤（' + r.status + '）');
       return r.text();
@@ -202,11 +255,22 @@
     list.push({ at: Date.now(), a: action, rt: rt, be: t.total, s: t.steps || [] });
     try { localStorage.setItem(PERF_KEY, JSON.stringify(list.slice(-40))); } catch (e) {}
   }
+  /** 斷線也記一筆，之後才查得出是哪個動作、是不是切換 App 造成的 */
+  var hiddenAt_ = 0;
+  document.addEventListener('visibilitychange', function () { hiddenAt_ = Date.now(); });
+  function logNetFail_(action, ms, n) {
+    var bg = document.visibilityState === 'hidden' || (hiddenAt_ && Date.now() - hiddenAt_ < ms + 3000);
+    dbg_('斷線 ' + action + ' 第 ' + (n + 1) + ' 次，' + ms + 'ms' + (bg ? '，切換過 App' : ''));
+    var list = perfLog_();
+    list.push({ at: Date.now(), a: action, rt: ms, fail: n + 1, bg: bg ? 1 : 0 });
+    try { localStorage.setItem(PERF_KEY, JSON.stringify(list.slice(-40))); } catch (e) {}
+  }
   function perfText_() {
     var sec = function (ms) { return (ms / 1000).toFixed(2); };
     return perfLog_().map(function (p) {
       var d = new Date(p.at);
       var hm = (d.getMonth() + 1) + '/' + d.getDate() + ' ' + ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
+      if (p.fail) return hm + ' ' + p.a + ' ❌ 斷線（第 ' + p.fail + ' 次）' + sec(p.rt) + 's' + (p.bg ? '，當時切換過 App' : '');
       return hm + ' ' + p.a + ' 往返 ' + sec(p.rt) + 's｜後端 ' + sec(p.be) + 's' +
         (p.s.length ? '：' + p.s.map(function (x) { return x[0] + ' ' + sec(x[1]); }).join('、') : '');
     }).join('\n');
@@ -223,7 +287,7 @@
   /* ---------------- 啟動 ---------------- */
   function fatal(msg) {
     $app.innerHTML = '<div class="card"><h2>' + icon('alert') + '無法開啟</h2><p>' + esc(msg) + '</p>' +
-      '<button class="btn primary" onclick="location.reload()">重新整理</button></div>';
+      '<button class="btn primary" onclick="location.reload()">重試</button></div>';
   }
 
   /* 啟動流程（越快畫出畫面越好）：
@@ -319,8 +383,10 @@
       if (!CFG.LIFF_ID || !CFG.API_URL) return fatal('config.js 裡的 LIFF_ID 或 API_URL 還沒填。請看 SETUP.md 第 8 步。');
       // 叫醒後端（不用登入、不等結果），和載入 LINE SDK 同時進行
       try { fetch(CFG.API_URL, { method: 'POST', redirect: 'follow', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: '{"action":"ping"}' }).catch(function () {}); } catch (e) {}
-      liffReady = (window.liff && window.liff.init ? Promise.resolve() : loadScript('https://static.line-scdn.net/liff/edge/2/sdk.js')).then(function () {
-        return window.liff.init({ liffId: CFG.LIFF_ID });
+      liffReady = netRetry_('login', function () {
+        return (window.liff && window.liff.init ? Promise.resolve() : loadScript('https://static.line-scdn.net/liff/edge/2/sdk.js')).then(function () {
+          return window.liff.init({ liffId: CFG.LIFF_ID });
+        });
       }).then(function () {
         if (!window.liff.isLoggedIn()) { window.liff.login({ redirectUri: location.href }); throw 'redirect'; }
         dbg_('LINE 登入好了（' + (Date.now() - bootT0) + 'ms）');
@@ -406,7 +472,7 @@
     return api('getMenu').then(function (r) { syncMenuEntry_(); applyMenuList_(r, ''); if (S.tab === 'order') render(); }).catch(function () {});
   }
   function staleHtml_() {
-    if (S.staleError) return '<div class="banner err small">' + icon('alert') + '<span>更新失敗，畫面是上次的資料：' + esc(S.staleError) + '</span></div>';
+    if (S.staleError) return '<div class="banner err small">' + icon('alert') + '<span>更新失敗，畫面是上次的資料：' + esc(S.staleError) + '</span><button class="btn sm" style="flex:none;margin-left:auto" data-act="reload">重試</button></div>';
     return S.stale ? '<div class="stale"><span class="spinner inline"></span> 更新中…（先顯示上次的資料）</div>' : '';
   }
   function sameDay_(ms) { return formatTime_(ms).split(' ')[0] === formatTime_(Date.now()).split(' ')[0]; }
@@ -1292,7 +1358,15 @@
     loadPayMethods(); openCart(); celebrate_('ok');
     toast(tb.refund ? '✅ 已送出！多付的 ' + money(tb.refund) + ' 請找管理員退款' :
       (tb.paidAmount && tb.due ? '✅ 已送出！只要補差額 ' + money(tb.due) : '✅ 已送出！付款後記得按「我付了」'), 4000);
-    api('saveOrder', body).then(function (r) {
+    api('saveOrder', body).catch(function (e) {
+      // 第一次其實有存到、只是回應斷了，重試時剛好過了截止時間會被拒絕：先看後端存的是不是這份
+      if (!e.retried) throw e;
+      return api('getMenu', { menuId: menuId }).then(function (r) {
+        var x = (r.menus || []).filter(function (y) { return y.menu && y.menu.menuId === menuId; })[0], o = x && x.myOrder;
+        if (!o || o.amount !== temp.amount || lineSig_(o.lines) !== lineSig_(sent)) throw e;
+        return { myOrder: o };
+      }, function () { throw e; });
+    }).then(function (r) {
       S.sending = false;
       setOrderOf_(menuId, r.myOrder);
       if (S.menu && S.menu.menuId === menuId && !S.dirty) { S.cart = r.myOrder ? r.myOrder.lines.map(cartLine) : []; saveDraft(); }
@@ -1308,10 +1382,12 @@
       }
       render();
       if (sheetOpen_() && $sheet.querySelector('[data-paycard]')) openCart();
-      toast('❌ 訂單沒有送出：' + e.message + '。請再按一次「送出訂單」', 7000);
+      toast(e.net ? '⚠️ ' + e.message + '。請再按一次「送出訂單」，不會變成兩筆' : '❌ 訂單沒有送出：' + e.message + '。請再按一次「送出訂單」', 7000);
     });
   }
+  function lineSig_(lines) { return (lines || []).map(function (l) { return [l.itemId, l.qty, l.note || ''].join('|'); }).join('\n'); }
   function cancelOrder() {
+    if (S.sending) return toast('上一次送出還在傳送中，請稍候');
     if (!confirm('確定要取消你的整筆訂單嗎？')) return;
     busy_(api('cancelOrder', { menuId: S.menu.menuId })).then(function (r) {
       // 已經付過錢的話，後端會留一筆待退款的紀錄（舊版後端回 null）
@@ -1885,7 +1961,11 @@
       syncMenuEntry_(); setMenu(r.menu, null); reloadMenus_();
       S.draft = null; S.justApplied = null; S.photo = null; persistPhoto_(); try { localStorage.removeItem('lunch_admin_draft'); } catch (e) {}
       loadDraft(); loadMenus(); render();
-    }).catch(function (e) { S.publishing = false; render(); toast(e.message, 5000); });
+    }).catch(function (e) {
+      S.publishing = false; render(); toast(e.message, e.net ? 9000 : 5000);
+      // 斷線時可能已經發布了：更新清單，到「統計收錢」才看得到
+      if (e.net) api('listMenus').then(function (r) { S.menus = r.menus || []; pickSumMenu_(true); if (S.tab === 'admin') render(); }).catch(function () {});
+    });
   }
 
   /**
@@ -2574,6 +2654,7 @@
       case 'addItem': { var tg = editTarget_(el.dataset.scope); tg.items.push({ name: '', price: '', category: '', optionsText: '' }); tg.dirty = true; saveEditTarget_(el.dataset.scope); render(); break; }
       case 'delItem': { var tg2 = editTarget_(el.dataset.scope); tg2.items.splice(Number(el.dataset.i), 1); tg2.dirty = true; saveEditTarget_(el.dataset.scope); render(); break; }
       case 'clearItems': if (confirm('清空全部品項？')) { var tg3 = editTarget_(el.dataset.scope); tg3.items = []; tg3.dirty = true; if (!el.dataset.scope) S.justApplied = null; saveEditTarget_(el.dataset.scope); render(); } break;
+      case 'reload': location.reload(); break;
       case 'publish': publish(); break;
       case 'newDraft': S.published = null; S.publishedPush = null; S.publishedStore = null; render(); break;
       case 'useStore': useStore(el.dataset.id); break;

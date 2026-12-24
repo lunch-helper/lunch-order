@@ -8,7 +8,7 @@
   var $sheet = document.getElementById('sheet');
 
 
-  var APP_BUILD = '20261224-retry';
+  var APP_BUILD = '20261224-retry2';
   var pickerPending_ = false;
 
   /* ---------------- 除錯紀錄（給 iPhone 拍照問題用） ---------------- */
@@ -187,7 +187,7 @@
   function isNetError_(e) { return !!e && (e.net === true || e.name === 'TypeError' || e.name === 'AbortError'); }
   function netError_(action) {
     var e = new Error(NET_HINTS_[action] || (RETRY_ACTIONS_.indexOf(action) >= 0 ? '網路不穩，連線失敗，請再試一次' : '連線中斷，不確定有沒有完成。請重新整理確認後，再決定要不要重按'));
-    e.net = true;
+    e.net = e.done = true; // done：已經重試過了，外層不要再重試一輪
     return e;
   }
   /** 切到別的 App 時先不重試，回到點餐頁再試 */
@@ -207,6 +207,7 @@
       var t0 = Date.now();
       return once(n).catch(function (e) {
         if (!isNetError_(e)) { if (n && e && typeof e === 'object') e.retried = true; throw e; }
+        if (e.done) throw netError_(action);
         logNetFail_(action, Date.now() - t0, n);
         if (n >= max) throw netError_(action);
         return whenVisible_().then(function () {
@@ -225,8 +226,8 @@
       var t0 = Date.now();
       return window.MockApi.call(action, data).then(function (j) { if (j._t) logPerf_(action, Date.now() - t0 + 1300, j._t); return j; });
     }
-    if (liffReady) return liffReady.then(function () { return apiNow_(action, data, n); });
-    return apiNow_(action, data, n);
+    if (!liffReady) startLiff_(); // 上次登入失敗：重新登入再送
+    return liffReady.then(function () { return apiNow_(action, data, n); });
   }
   function apiNow_(action, data, n) {
     var body = Object.assign({ action: action, accessToken: window.liff.getAccessToken() }, data || {});
@@ -353,6 +354,18 @@
       location.replace(url + (url.indexOf('?') >= 0 ? '&' : '?') + '_v=' + encodeURIComponent(v));
     }).catch(function () {});
   }
+  /** 載入 LINE SDK 並登入。失敗就清掉 liffReady，下一次 api() 會重新登入 */
+  function startLiff_() {
+    var p = liffReady = netRetry_('login', function () {
+      return (window.liff && window.liff.init ? Promise.resolve() : loadScript('https://static.line-scdn.net/liff/edge/2/sdk.js')).then(function () {
+        return window.liff.init({ liffId: CFG.LIFF_ID });
+      });
+    }).then(function () {
+      if (!window.liff.isLoggedIn()) { window.liff.login({ redirectUri: location.href }); throw 'redirect'; }
+      dbg_('LINE 登入好了（' + (Date.now() - bootT0) + 'ms）');
+    });
+    p.catch(function (e) { if (e !== 'redirect' && liffReady === p) liffReady = null; });
+  }
   function init() {
     checkVersion_();
     var cached = loadBootCache_();
@@ -383,14 +396,7 @@
       if (!CFG.LIFF_ID || !CFG.API_URL) return fatal('config.js 裡的 LIFF_ID 或 API_URL 還沒填。請看 SETUP.md 第 8 步。');
       // 叫醒後端（不用登入、不等結果），和載入 LINE SDK 同時進行
       try { fetch(CFG.API_URL, { method: 'POST', redirect: 'follow', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: '{"action":"ping"}' }).catch(function () {}); } catch (e) {}
-      liffReady = netRetry_('login', function () {
-        return (window.liff && window.liff.init ? Promise.resolve() : loadScript('https://static.line-scdn.net/liff/edge/2/sdk.js')).then(function () {
-          return window.liff.init({ liffId: CFG.LIFF_ID });
-        });
-      }).then(function () {
-        if (!window.liff.isLoggedIn()) { window.liff.login({ redirectUri: location.href }); throw 'redirect'; }
-        dbg_('LINE 登入好了（' + (Date.now() - bootT0) + 'ms）');
-      });
+      startLiff_();
     }
     S.bootPending = liffReady.then(function () {
       return api('bootstrap', { menuId: deepMenuId_(), lazyPayImages: true }).catch(function (e) {
@@ -488,6 +494,8 @@
     }).join('') + '</div>';
   }
 
+  /** 傳送中的訂單：後端確認前先留在手機裡，頁面中途被關掉，下次打開還在（標成「還沒送出」） */
+  function sendKey_(menuId) { return 'lunch_sending_' + menuId; }
   function draftKey() { return 'lunch_cart_' + (S.menu ? S.menu.menuId : ''); }
   function setMenu(menu, myOrder) {
     S.menu = menu; S.myOrder = myOrder;
@@ -496,7 +504,11 @@
     // 還沒送出的草稿（例如不小心關掉頁面）
     try {
       var d = menu && JSON.parse(localStorage.getItem(draftKey()) || 'null');
-      if (d && d.length && menu.open) { S.cart = d; S.dirty = true; }
+      if (d && d.length && menu.open) { S.cart = d; S.dirty = true; return; }
+      var p = menu && !S.sending && JSON.parse(localStorage.getItem(sendKey_(menu.menuId)) || 'null');
+      if (!p) return;
+      if (sameOrder_(myOrder, p, menu.items)) localStorage.removeItem(sendKey_(menu.menuId)); // 其實有送到
+      else if (menu.open) { S.cart = p; S.dirty = true; }
     } catch (e) {}
   }
   function cartLine(l) {
@@ -516,6 +528,7 @@
     try {
       if (S.dirty) localStorage.setItem(draftKey(), JSON.stringify(S.cart));
       else localStorage.removeItem(draftKey());
+      if (!S.sending && S.menu) localStorage.removeItem(sendKey_(S.menu.menuId));
     } catch (e) {}
   }
   function itemById(id) { return (S.menu.items || []).filter(function (i) { return i.id === id; })[0]; }
@@ -1232,7 +1245,7 @@
 
   /* ----- 我的點餐紀錄 ----- */
   function historyHtml_(r) {
-    var h = '<div class="sheet"><button class="close" data-act="closeSheet" aria-label="關閉">' + icon('x') + '</button><h3>我的點餐紀錄</h3>';
+    var h = '<div class="sheet"><button class="close" data-act="closeSheet" aria-label="關閉">' + icon('x') + '</button><h3 data-history="1">我的點餐紀錄</h3>';
     if (S.user && S.user.realName !== undefined) {
       h += '<div class="row between realname"><span class="muted small">我的本名：<b>' + esc(S.user.realName || '還沒填') + '</b></span>' +
         '<button class="btn sm" data-act="editRealName">' + icon('note') + (S.user.realName ? '修改' : '填寫') + '</button></div>';
@@ -1276,11 +1289,12 @@
   }
 
   function openHistory() {
+    var mine = function () { return sheetOpen_() && $sheet.querySelector('[data-history]'); }; // 回應晚到時，可能已經開了別的視窗
     showSheet(historyHtml_(null));
     api('myHistory', {}).then(function (r) {
-      if (!sheetOpen_()) return;
+      if (!mine()) return;
       showSheet(historyHtml_(r));
-    }).catch(function (e) { closeSheet(); toast('讀取失敗：' + e.message, 4000); });
+    }).catch(function (e) { if (!mine()) return; closeSheet(); toast('讀取失敗：' + e.message, 4000); });
   }
 
   function openCart() {
@@ -1316,7 +1330,7 @@
 
   function submit(realName) {
     if (S.saving) return;
-    if (S.sending) return toast('上一次送出還在傳送中，請稍候');
+    if (S.sending || S.payBusy) return toast('上一次送出還在傳送中，請稍候');
     // 第一次點餐先問本名（舊版後端不會回 realName，就不問）
     var needName = S.user && S.user.realName === '' && S.cart.length && !realName;
     if (needName) return openRealName_('submit');
@@ -1324,7 +1338,7 @@
     S.saving = true; render();
     var body = { menuId: S.menu.menuId, lines: S.cart };
     if (realName) body.realName = realName;
-    api('saveOrder', body).then(function (r) {
+    sendOrder_(body).then(function (r) {
       if (realName && S.user) S.user.realName = realName;
       S.saving = false; S.myOrder = r.myOrder; syncMenuEntry_();
       S.cart = r.myOrder ? r.myOrder.lines.map(cartLine) : [];
@@ -1354,20 +1368,14 @@
     if (realName) { body.realName = realName; if (S.user) S.user.realName = realName; }
     S.sending = true;
     setOrderOf_(menuId, temp); S.dirty = false; saveDraft();
+    try { localStorage.setItem(sendKey_(menuId), JSON.stringify(sent)); } catch (e) {}
     closeSheet(); render();
     loadPayMethods(); openCart(); celebrate_('ok');
     toast(tb.refund ? '✅ 已送出！多付的 ' + money(tb.refund) + ' 請找管理員退款' :
       (tb.paidAmount && tb.due ? '✅ 已送出！只要補差額 ' + money(tb.due) : '✅ 已送出！付款後記得按「我付了」'), 4000);
-    api('saveOrder', body).catch(function (e) {
-      // 第一次其實有存到、只是回應斷了，重試時剛好過了截止時間會被拒絕：先看後端存的是不是這份
-      if (!e.retried) throw e;
-      return api('getMenu', { menuId: menuId }).then(function (r) {
-        var x = (r.menus || []).filter(function (y) { return y.menu && y.menu.menuId === menuId; })[0], o = x && x.myOrder;
-        if (!o || o.amount !== temp.amount || lineSig_(o.lines) !== lineSig_(sent)) throw e;
-        return { myOrder: o };
-      }, function () { throw e; });
-    }).then(function (r) {
+    sendOrder_(body).then(function (r) {
       S.sending = false;
+      try { localStorage.removeItem(sendKey_(menuId)); } catch (e) {}
       setOrderOf_(menuId, r.myOrder);
       if (S.menu && S.menu.menuId === menuId && !S.dirty) { S.cart = r.myOrder ? r.myOrder.lines.map(cartLine) : []; saveDraft(); }
       render();
@@ -1382,12 +1390,34 @@
       }
       render();
       if (sheetOpen_() && $sheet.querySelector('[data-paycard]')) openCart();
-      toast(e.net ? '⚠️ ' + e.message + '。請再按一次「送出訂單」，不會變成兩筆' : '❌ 訂單沒有送出：' + e.message + '。請再按一次「送出訂單」', 7000);
+      toast(e.unsure ? '⚠️ ' + e.message : e.net ? '⚠️ ' + e.message + '。請再按一次「送出訂單」，不會變成兩筆' : '❌ 訂單沒有送出：' + e.message + '。請再按一次「送出訂單」', 7000);
     });
   }
-  function lineSig_(lines) { return (lines || []).map(function (l) { return [l.itemId, l.qty, l.note || ''].join('|'); }).join('\n'); }
+  /** 後端存的訂單跟要送的是不是同一份：要送的先用後端的規則整理（補規格、合併重複），再比全部欄位 */
+  function sameOrder_(o, lines, items) {
+    var sig = function (ls) { return ls.map(function (l) { return lineKey_(cartLine(l)) + '|' + l.qty; }).join('\n'); };
+    return sig((o && o.lines) || []) === sig(sanitizeLines_(lines, items).lines);
+  }
+  /**
+   * 送訂單。第一次其實有存到、只是回應斷了，重試時剛好過了截止時間會被拒絕：先看後端存的是不是這份。
+   * 連核對都斷線就說不確定，不要說沒送出。
+   */
+  function sendOrder_(body) {
+    return api('saveOrder', body).catch(function (e) {
+      if (!e.retried) throw e;
+      return api('getMenu', { menuId: body.menuId }).then(function (r) {
+        var x = (r.menus || []).filter(function (y) { return y.menu && y.menu.menuId === body.menuId; })[0];
+        if (!x || !sameOrder_(x.myOrder, body.lines, x.menu.items)) throw e;
+        return { myOrder: x.myOrder };
+      }, function () {
+        var u = new Error('網路不穩，不確定訂單有沒有更新。請重新整理確認，或找管理員');
+        u.unsure = true;
+        throw u;
+      });
+    });
+  }
   function cancelOrder() {
-    if (S.sending) return toast('上一次送出還在傳送中，請稍候');
+    if (S.sending || S.payBusy) return toast('上一次送出還在傳送中，請稍候');
     if (!confirm('確定要取消你的整筆訂單嗎？')) return;
     busy_(api('cancelOrder', { menuId: S.menu.menuId })).then(function (r) {
       // 已經付過錢的話，後端會留一筆待退款的紀錄（舊版後端回 null）
@@ -1446,7 +1476,7 @@
   /** 管理頁資料一次拿（菜單、店家、群組、收款方式）；舊版後端沒有 adminData 就分開拿 */
   function refreshAdmin_() {
     return api('adminData', { lazyPayImages: true, menuId: S.menu && S.menu.menuId }).then(function (r) {
-      S.menus = r.menus || []; S.stores = r.stores || []; S.groups = r.groups || [];
+      S.menus = r.menus || []; S.stores = r.stores || []; S.groups = r.groups || []; S.menusStale = false;
       setPayMethods_(r.payMethods || []);
       if (r.itemPhotos) S.itemPhotos = r.itemPhotos;
       S.adminLoadedAt = Date.now();
@@ -1463,7 +1493,7 @@
   }
   function loadMenus() {
     return api('listMenus').then(function (r) {
-      S.menus = r.menus || [];
+      S.menus = r.menus || []; S.menusStale = false;
       pickSumMenu_(true);
       if (S.adminView === 'summary') return loadSummary();
       else if (S.tab === 'admin') render();
@@ -1507,10 +1537,12 @@
   }
   function loadSummary() {
     if (!S.sumMenuId) { render(); return Promise.resolve(); }
+    var id = S.sumMenuId; // 回應晚到、已經改選別份菜單就丟掉
     S.sumLoading = true; render();
-    return api('getSummary', { menuId: S.sumMenuId }).then(function (r) {
+    return api('getSummary', { menuId: id }).then(function (r) {
+      if (id !== S.sumMenuId) return;
       S.sumLoading = false; S.sum = r; render();
-    }).catch(function (e) { S.sumLoading = false; render(); toast(e.message, 4000); return false; });
+    }).catch(function (e) { if (id !== S.sumMenuId) return; S.sumLoading = false; render(); toast(e.message, 4000); return false; });
   }
 
   function renderAdmin() {
@@ -1685,6 +1717,7 @@
       (S.isOwner && S.menus.some(function (m) { return m.payOwner && m.payOwner !== me; })
         ? '<label class="drinkchk" style="margin-top:10px"><input type="checkbox" id="sumAll"' + (S.sumAll ? ' checked' : '') + '> 顯示其他管理員的菜單</label>' : '') +
       '</div>';
+    if (S.menusStale) h += '<div class="banner warn">' + icon('alert') + '<span>菜單清單還不是最新的。請先按「重新整理」，再看剛剛有沒有發布成功。</span></div>';
     if (!list.length) return h + '<div class="empty">還沒有你發布的菜單。<br><span class="small">統計收錢只列你自己發布的菜單。</span></div>';
     if (S.sumLoading && !S.sum) return h + '<div class="card">' + skeletonHtml_('stats', 3) + '</div>';
     var r = S.sum;
@@ -1964,7 +1997,7 @@
     }).catch(function (e) {
       S.publishing = false; render(); toast(e.message, e.net ? 9000 : 5000);
       // 斷線時可能已經發布了：更新清單，到「統計收錢」才看得到
-      if (e.net) api('listMenus').then(function (r) { S.menus = r.menus || []; pickSumMenu_(true); if (S.tab === 'admin') render(); }).catch(function () {});
+      if (e.net) S.menusStale = true, S.adminLoadedAt = 0, api('listMenus').then(function (r) { S.menus = r.menus || []; S.menusStale = false; pickSumMenu_(true); if (S.tab === 'admin') render(); }).catch(function () {});
     });
   }
 
@@ -2637,7 +2670,7 @@
       case 'cancelOrder': cancelOrder(); break;
       case 'aview':
         S.adminView = el.dataset.v;
-        if (S.adminView === 'summary') loadSummary();
+        if (S.adminView === 'summary') { if (S.menusStale) { render(); loadMenus(); } else loadSummary(); }
         else if (S.adminView === 'admins') loadAdmins_();
         else render();
         break;

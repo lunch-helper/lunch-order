@@ -48,6 +48,14 @@ test('後端回的錯誤不重試、訊息照舊；重試後才收到的標 retr
   await assert.rejects(netRetry_('saveOrder', i => i ? Promise.reject(new Error('已經截止囉')) : lost()), e => e.retried === true);
 });
 
+test('登入已經重試過的錯誤，外層不再重試一輪', async () => {
+  const { netRetry_, fails } = load();
+  let n = 0;
+  await assert.rejects(netRetry_('saveOrder', () => { n++; return netRetry_('login', lost); }), e => e.net === true);
+  assert.strictEqual(n, 1);
+  assert.deepStrictEqual(fails.map(f => f[0]), ['login', 'login', 'login']);
+});
+
 test('切到別的 App 時等回來才重試', async () => {
   const { netRetry_, doc } = load();
   doc.visibilityState = 'hidden';

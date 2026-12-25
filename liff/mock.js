@@ -47,14 +47,14 @@
     }],
     orders: [],
     admins: [{ userId: 'Umockhua000000000000000000000000', name: '林阿華（阿華）', addedAt: now - 86400e3 * 5 }],
-    groups: [{ groupId: 'Cmockgroup1', name: '資訊部午餐群', lastSeen: now }],
+    groups: [{ groupId: 'Cmockgroup1', name: '資訊部午餐群', lastSeen: now }, { groupId: 'Cmockgroup2', name: '業務部下午茶', lastSeen: now }],
     stores: [
       { storeId: 's1', name: '好味便當', phone: '02-2345-6789', items: sampleItems, createdAt: now - 86400e3 * 3, updatedAt: now - 86400e3 * 2 },
       { storeId: 's2', name: '阿嬤的家常麵館', phone: '02-2567-8901', items: normalizeItems_([{ name: '炸醬麵', price: 70, category: '麵類', options: [{ name: '大', add: 15 }] }, { name: '酸辣湯餃', price: 85, category: '水餃' }]), createdAt: now - 86400e3 * 9, updatedAt: now - 86400e3 * 9 }
     ]
   };
   function addOrder(uid, name, lines, paid, t, claimedAt, menuId) {
-    var r = sanitizeLines_(lines, menuId === 'mdrink' ? drinkItems : sampleItems);
+    var r = sanitizeLines_(lines, byId(menuId || 'mdemo').items);
     state.orders.push({ menuId: menuId || 'mdemo', userId: uid, name: name, lines: r.lines, amount: r.amount, paid: paid, updatedAt: now - t,
       claimedAt: claimedAt || 0, confirmedAt: paid ? now - 600e3 : 0 });
   }
@@ -93,6 +93,9 @@
   addOrder('U1', '小美', [{ itemId: 'i1', qty: 1, sweet: '半糖', ice: '少冰', addons: ['i9', 'i10'] }], false, 800e3, 0, 'mdrink');
   addOrder('U2', '阿明', [{ itemId: 'i1', qty: 1, sweet: '半糖', ice: '少冰', addons: ['i9', 'i10'] }, { itemId: 'i2', qty: 1, sweet: '無糖', ice: '去冰' }], false, 700e3, 0, 'mdrink');
   addOrder('U4', '佳玲', [{ itemId: 'i1', qty: 1, sweet: '微糖（3分）', ice: '正常冰', addons: ['i7'] }], true, 600e3, 0, 'mdrink');
+
+  // 前天的滷味還沒付：測點餐紀錄的「去付款」
+  addOrder(me.userId, me.name, [{ itemId: 'i1', qty: 2 }, { itemId: 'i3', qty: 1 }], false, 86400e3 * 2, 0, 'mold');
 
   function pubStore(s) {
     return { storeId: s.storeId, name: s.name, phone: s.phone, notes: s.notes || '', items: s.items, itemCount: s.items.length, updatedAt: s.updatedAt, updatedText: formatTime_(s.updatedAt) };
@@ -305,7 +308,7 @@
     listMenus: function () {
       return { menus: state.menus.slice().sort(function (a, b) { return b.createdAt - a.createdAt; }).map(function (m) {
         var p = pub(m);
-        return { menuId: m.menuId, store: m.store, cutoff: m.cutoff, cutoffText: formatTime_(m.cutoff), open: menuIsOpen_(m, Date.now()), hidden: !!m.hidden, payOwner: p.payOwner, payOwnerName: p.payOwnerName };
+        return { menuId: m.menuId, store: m.store, cutoff: m.cutoff, cutoffText: formatTime_(m.cutoff), open: menuIsOpen_(m, Date.now()), hidden: !!m.hidden, groupId: m.groupId || '', payOwner: p.payOwner, payOwnerName: p.payOwnerName };
       }) };
     },
     hideMenu: function (d) {

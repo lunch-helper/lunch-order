@@ -44,6 +44,7 @@ function doGet(e) {
 }
 
 function doPost(e) {
+  MEMO_ = {};
   var body;
   try {
     body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
@@ -138,14 +139,13 @@ var SHEET_ADMINS = 'Admins';
 var ADMIN_HEADERS = ['userId', 'name', 'addedAt', 'addedBy'];
 var ADMINS_KEY_ = 'admins_v1';
 function subAdmins_(fresh) {
-  var key = verKey_(ADMINS_KEY_);
-  if (!fresh) { var hit = cacheGetJson_(key); if (hit) return hit; }
-  var map = {};
-  readRows_(SHEET_ADMINS, ADMIN_HEADERS).forEach(function (r) {
-    if (r.userId) map[String(r.userId)] = { name: String(r.name || ''), addedAt: Number(r.addedAt) || 0, _row: r._row };
+  return cached_(ADMINS_KEY_, 600, fresh, function () {
+    var map = {};
+    readRows_(SHEET_ADMINS, ADMIN_HEADERS).forEach(function (r) {
+      if (r.userId) map[String(r.userId)] = { name: String(r.name || ''), addedAt: Number(r.addedAt) || 0, _row: r._row };
+    });
+    return map;
   });
-  cachePutJson_(key, map, 600);
-  return map;
 }
 var USER_ID_RE_ = /^U[0-9a-f]{32}$/;
 /** 名字：有本名就「本名（LINE 名稱）」 */
@@ -307,12 +307,26 @@ function cachePutJson_(key, obj, sec) {
  * 就算有一個正在讀舊資料的請求晚一步寫回快取，也是寫在舊版本號底下，不會蓋掉新資料。
  */
 function dropCache_(key) {
+  delete MEMO_[key];
+  SpreadsheetApp.flush(); // 先真的寫進試算表再換版本號，不然別人可能把還沒更新的內容記到新版本號底下
   try { CacheService.getScriptCache().put('ver_' + key, String(Date.now()) + Math.random().toString(36).slice(2, 6), 21600); } catch (e) {}
 }
 function verKey_(key) {
   var v = null;
   try { v = CacheService.getScriptCache().get('ver_' + key); } catch (e) {}
   return key + '@' + (v || '0');
+}
+
+/**
+ * 讀一份常用資料：這次請求讀過就直接用（MEMO_），再來是快取，都沒有才讀試算表。fresh：一定要重讀試算表。
+ * 回傳的是共用的那一份，要排序先 slice()。
+ */
+var MEMO_ = {};
+function cached_(name, sec, fresh, read) {
+  if (!fresh && MEMO_[name]) return MEMO_[name];
+  var key = verKey_(name), hit = fresh ? null : cacheGetJson_(key);
+  if (!hit) { hit = read(); cachePutJson_(key, hit, sec); }
+  return (MEMO_[name] = hit);
 }
 
 /* ---- 計時：管理員的回應會附上各步驟花了多久（_t），網頁最下面看得到 ---- */
@@ -352,6 +366,48 @@ function readTailRows_(name, headers, n) {
     for (var c = 0; c < headers.length; c++) obj[headers[c]] = v[c];
     return obj;
   });
+}
+
+/**
+ * 只讀第一欄（編號）是 ids 的那幾列：先讀編號欄找列號，再讀那幾列。隔一列以內的一起讀，少跑幾趟。
+ * 給一列很大的工作表用（照片、菜單的品項），不用把整張表讀出來。
+ */
+function rowsById_(name, headers, ids) {
+  var want = {}, t = Date.now();
+  ids.forEach(function (id) { want[String(id)] = true; });
+  var sh = sheet_(name, headers), last = sh.getLastRow(), runs = [], out = [];
+  if (last >= 2 && ids.length) {
+    sh.getRange(2, 1, last - 1, 1).getValues().forEach(function (v, i) {
+      if (!want[String(v[0])]) return;
+      var run = runs[runs.length - 1];
+      if (run && i + 2 - run.to <= 2) run.to = i + 2; else runs.push({ from: i + 2, to: i + 2 });
+    });
+  }
+  runs.forEach(function (run) {
+    sh.getRange(run.from, 1, run.to - run.from + 1, headers.length).getValues().forEach(function (v, i) {
+      if (!want[String(v[0])]) return;
+      var obj = { _row: run.from + i };
+      for (var c = 0; c < headers.length; c++) obj[headers[c]] = v[c];
+      out.push(obj);
+    });
+  });
+  tMark_('讀 ' + name, t);
+  return out;
+}
+
+/** 整張表，但只讀前 n 欄和 more 那一欄（跳過中間很大的欄位） */
+function headRows_(name, headers, n, more) {
+  var t = Date.now(), sh = sheet_(name, headers), last = sh.getLastRow();
+  if (last < 2) return [];
+  var a = sh.getRange(2, 1, last - 1, n).getValues();
+  var b = sh.getRange(2, headers.indexOf(more) + 1, last - 1, 1).getValues();
+  tMark_('讀 ' + name, t);
+  return a.map(function (v, i) {
+    var obj = { _row: i + 2 };
+    for (var c = 0; c < n; c++) obj[headers[c]] = v[c];
+    obj[more] = b[i][0];
+    return obj;
+  }).filter(function (r) { return r[headers[0]]; });
 }
 
 /*
@@ -403,39 +459,28 @@ function myOrderView_(o) {
   };
 }
 
-function allMenus_() {
-  return readRows_(SHEET_MENUS, MENU_HEADERS).filter(function (r) { return r.menuId; }).map(rowToMenu_);
+/** 所有菜單的基本資料（不含品項，品項很大）：點餐紀錄、欠款總表用 */
+function menuHeads_() {
+  return headRows_(SHEET_MENUS, MENU_HEADERS, 6, 'createdBy').map(rowToMenu_);
 }
 
-/** 最近 30 份菜單（點餐頁、機器人用）。快取 5 分鐘，發布、結單、重新開放時清掉 */
+/** 最近 30 份菜單（點餐頁、機器人用）。快取 15 分鐘（keepWarm 每 5 分鐘更新），發布、結單、重新開放時清掉 */
 var RECENT_MENUS_KEY_ = 'menus_recent_v2'; // v2：電話補回開頭的 0
-function recentMenus_() {
-  var key = verKey_(RECENT_MENUS_KEY_);
-  var hit = cacheGetJson_(key);
-  if (hit) return hit;
-  var menus = readTailRows_(SHEET_MENUS, MENU_HEADERS, 30).filter(function (r) { return r.menuId; }).map(rowToMenu_);
-  cachePutJson_(key, menus, 300);
-  return menus;
+function recentMenus_(fresh) {
+  return cached_(RECENT_MENUS_KEY_, 900, fresh, function () {
+    return readTailRows_(SHEET_MENUS, MENU_HEADERS, 30).filter(function (r) { return r.menuId; }).map(rowToMenu_);
+  });
 }
 
-function currentMenu_() {
-  var menus = recentMenus_();
-  if (!menus.length) return null;
-  menus.sort(function (a, b) { return b.createdAt - a.createdAt; });
-  return menus[0];
+function currentMenu_(fresh) {
+  return recentMenus_(fresh).slice().sort(function (a, b) { return b.createdAt - a.createdAt; })[0] || null;
 }
 
 function menuById_(id, fresh) {
-  if (!id) {
-    if (!fresh) return currentMenu_();
-    // 要寫入：不用快取，直接讀試算表裡最新的一份
-    var all = allMenus_().sort(function (a, b) { return b.createdAt - a.createdAt; });
-    return all[0] || null;
-  }
-  var pickId = function (m) { return m.menuId === String(id); };
   // 要寫入的時候（fresh）不用快取，列號一定要是最新的
-  var found = fresh ? null : recentMenus_().filter(pickId)[0];
-  if (!found) found = allMenus_().filter(pickId)[0];
+  if (!id) return currentMenu_(fresh);
+  var found = fresh ? null : recentMenus_().filter(function (m) { return m.menuId === String(id); })[0];
+  if (!found) found = rowsById_(SHEET_MENUS, MENU_HEADERS, [id]).map(rowToMenu_)[0];
   if (!found) throw new Error('找不到這份菜單');
   return found;
 }
@@ -473,7 +518,12 @@ function withLock_(fn) {
   var lock = LockService.getScriptLock(), t = Date.now();
   lock.waitLock(15000);
   tMark_('等其他人', t);
-  try { return fn(); } finally { lock.releaseLock(); }
+  MEMO_ = {}; // 等的時候別人可能剛改過（例如結單），前面讀過的不能再用
+  try {
+    var r = fn();
+    SpreadsheetApp.flush(); // 真的寫進試算表才放開鎖，不然下一個人會讀到還沒更新的資料；寫失敗要回報，不能當成功
+    return r;
+  } finally { lock.releaseLock(); }
 }
 
 function publicMenu_(m, now) {
@@ -499,13 +549,17 @@ function assertManage_(user, m) {
 
 /**
  * 定時喊醒：Apps Script 閒置一陣子再被呼叫會比較慢（冷啟動），也順便把常用資料放回快取。
- * 在 Apps Script 編輯器選 setupKeepWarm 按「執行」一次（要按授權），之後每 5 分鐘自動跑。
+ * 在 Apps Script 左邊「觸發條件」手動新增：函式 keepWarm、時間驅動、分鐘計時器、每 5 分鐘（步驟在 SETUP.md）。
+ * 會變動的每次重讀，快取才不會剛好在有人開頁時到期。
  */
 function keepWarm() {
-  recentMenus_();
+  recentMenus_(true);
+  membersMap_(true);
+  subAdmins_(true);
+  allStores_(true);
   payMetas_();
-  membersMap_();
-  subAdmins_();
+  itemPhotoList_();
+  apiListGroups_();
 }
 function setupKeepWarm() {
   ScriptApp.getProjectTriggers().forEach(function (t) {
@@ -565,6 +619,8 @@ function handleAction_(action, user, admin, req) {
       case 'hideMenu': return apiHideMenu_(req);
       case 'getSummary': return apiGetSummary_(user, req);
       case 'setPaid': return apiSetPaid_(user, req);
+      case 'listDebts': return { ok: true, debts: debtsOf_(user) };
+      case 'setPaidAll': return apiSetPaidAll_(user, req);
       case 'listMenus': return apiListMenus_();
       case 'listGroups': return apiListGroups_();
       case 'pushMenu': return apiPushMenu_(user, req);
@@ -588,8 +644,9 @@ function handleAction_(action, user, admin, req) {
 /**
  * 點餐頁資料。可以同時開好幾份菜單（例如便當＋飲料），全部回傳在 menus，每份附上「我的訂單」。
  * menu / myOrder 是第一份（舊版網頁相容）。req.menuId：分享連結指定的菜單，一定會包含在內。
+ * out：給了就把讀到的訂單（所有人的）放在 out.menus、out.orders，後端自己算統計用，不會回傳給網頁。
  */
-function apiGetMenu_(user, admin, req) {
+function apiGetMenu_(user, admin, req, out) {
   var now = Date.now();
   var wantId = req && req.menuId ? String(req.menuId) : '';
   var menus = recentMenus_();
@@ -608,8 +665,9 @@ function apiGetMenu_(user, admin, req) {
     }
   }
   var act = activeMenus_(menus, now, wantId);
-  var mineAll = act.length ? ordersForMenus_(act.map(function (m) { return m.menuId; }))
-    .filter(function (o) { return o.userId === user.userId; }) : [];
+  var orders = act.length ? ordersForMenus_(act.map(function (m) { return m.menuId; })) : [];
+  if (out) { out.menus = act; out.orders = orders; }
+  var mineAll = orders.filter(function (o) { return o.userId === user.userId; });
   var list = act.map(function (m) {
     var o = mineAll.filter(function (x) { return x.menuId === m.menuId; })[0];
     return { menu: publicMenu_(m, now), myOrder: o ? myOrderView_(o) : null };
@@ -623,18 +681,31 @@ function apiGetMenu_(user, admin, req) {
 /**
  * 開頁面時一次拿齊（取代 getMenu + getPayInfo + listMenus + listStores + listGroups 好幾趟）：
  * - 所有人：開放中的菜單、每份的「我的訂單」、收款方式（有訂單才給，圖片比較大）
- * - 管理員：再加上菜單清單、常用店家、群組
+ * - 管理員：再加上菜單清單、常用店家、群組、統計頁會先看的那份統計
  */
 function apiBootstrap_(user, admin, req) {
-  var r = apiGetMenu_(user, admin, req);
+  var got = {}, r = apiGetMenu_(user, admin, req, got);
   var hasOrder = r.menus.some(function (x) { return !!x.myOrder; });
   // lazyPayImages：新版網頁只要名稱、備註和圖片的更新時間，圖片另外用 getPayImages 拿（手機有記住就不用再下載）
   if (hasOrder || admin) r.payMethods = visiblePays_(user, admin, r, req && req.lazyPayImages);
   if (admin) {
-    r.admin = { menus: apiListMenus_().menus, stores: apiListStores_().stores, groups: apiListGroups_().groups };
+    r.admin = { menus: apiListMenus_().menus, stores: apiListStores_().stores, groups: apiListGroups_().groups, sum: firstSum_(user, got) };
   }
   r.itemPhotos = itemPhotoList_();
   return r;
+}
+/**
+ * 統計頁會先看的那份（自己發布的，開放中的優先，跟網頁的 pickSumMenu_ 同一套）。
+ * 只用這次已經讀到的訂單來算；那份的訂單沒讀到就不給，網頁自己再抓，開頁不會因此變慢。
+ */
+function firstSum_(user, got) {
+  try {
+    var now = Date.now();
+    var mine = recentMenus_().filter(function (m) { return payOwnerOf_(m) === user.userId; }).sort(function (a, b) { return b.createdAt - a.createdAt; });
+    var m = mine.filter(function (x) { return menuIsOpen_(x, now); })[0] || mine[0];
+    if (!m || !got.menus.some(function (x) { return x.menuId === m.menuId; })) return undefined;
+    return sumView_(m, got.orders.filter(function (o) { return o.menuId === m.menuId; }));
+  } catch (e) { return undefined; }
 }
 
 /**
@@ -650,9 +721,10 @@ function payOwnersFor_(user, admin, menuList) {
 }
 /** 管理頁要的資料一次給（以前分 4 次呼叫，每次都要多付 1.5～2.5 秒的固定成本） */
 function apiAdminData_(user, admin, req) {
+  var got = {}, list = apiGetMenu_(user, admin, req, got);
   return {
     ok: true, menus: apiListMenus_().menus, stores: apiListStores_().stores, groups: apiListGroups_().groups,
-    payMethods: visiblePays_(user, admin, apiGetMenu_(user, admin, req), true), itemPhotos: itemPhotoList_()
+    payMethods: visiblePays_(user, admin, list, true), itemPhotos: itemPhotoList_(), sum: firstSum_(user, got)
   };
 }
 function visiblePays_(user, admin, menuList, lazy) {
@@ -697,14 +769,13 @@ var SHEET_MEMBERS = 'Members';
 var MEMBER_HEADERS = ['userId', 'realName', 'lineName', 'updatedAt'];
 var MEMBERS_KEY_ = 'members_v2';
 function membersMap_(fresh) {
-  var key = verKey_(MEMBERS_KEY_);
-  if (!fresh) { var hit = cacheGetJson_(key); if (hit) return hit; }
-  var map = {};
-  readRows_(SHEET_MEMBERS, MEMBER_HEADERS).forEach(function (r) {
-    if (r.userId) map[String(r.userId)] = { realName: String(r.realName || ''), lineName: String(r.lineName || ''), _row: r._row };
+  return cached_(MEMBERS_KEY_, 600, fresh, function () {
+    var map = {};
+    readRows_(SHEET_MEMBERS, MEMBER_HEADERS).forEach(function (r) {
+      if (r.userId) map[String(r.userId)] = { realName: String(r.realName || ''), lineName: String(r.lineName || ''), _row: r._row };
+    });
+    return map;
   });
-  cachePutJson_(key, map, 600);
-  return map;
 }
 function realNameOf_(userId) {
   var m = membersMap_()[userId];
@@ -762,7 +833,7 @@ function apiMyHistory_(user) {
   var now = Date.now(), since = now - HISTORY_DAYS_ * 86400000;
   var mine = readTailRows_(SHEET_ORDERS, ORDER_HEADERS, 3000).filter(function (r) { return String(r.userId) === user.userId; }).map(rowToOrder_);
   var menus = {};
-  if (mine.length) allMenus_().forEach(function (m) { menus[m.menuId] = m; });
+  if (mine.length) menuHeads_().forEach(function (m) { menus[m.menuId] = m; });
   var thisMonth = twParts_(now), month = { count: 0, amount: 0 }, unpaid = 0;
   var list = [];
   mine.forEach(function (o) {
@@ -1268,12 +1339,13 @@ function apiPushMenu_(user, req) {
   var m = menuById_(req.menuId);
   if (!m) throw new Error('目前沒有菜單');
   assertManage_(user, m);
-  if (!req.groupId) throw new Error('請選擇群組');
-  return { ok: true, push: pushMenuTo_(String(req.groupId), m) };
+  var to = m.groupId || req.groupId; // 限定群組的菜單只能推到那個群組，別的群組收到也點不了
+  if (!to) throw new Error('請選擇群組');
+  return { ok: true, push: pushMenuTo_(String(to), m) };
 }
 
 function apiSetStatus_(user, req, status) {
-  return withLock_(function () {
+  var m = withLock_(function () {
     var m = menuById_(req.menuId, true);
     if (!m) throw new Error('找不到菜單');
     assertManage_(user, m);
@@ -1287,22 +1359,27 @@ function apiSetStatus_(user, req, status) {
     // cutoff、status 是相鄰兩欄，一次寫入
     sh.getRange(m._row, MENU_HEADERS.indexOf('cutoff') + 1, 1, 2).setValues([[m.cutoff, m.status]]);
     dropCache_(RECENT_MENUS_KEY_);
-    return { ok: true, menu: publicMenu_(m, Date.now()) };
+    return m;
   });
+  // 放開鎖之後順便算統計，結單只要一趟就有最後的數字；算失敗不影響結單，網頁會自己再抓
+  var r = { ok: true, menu: publicMenu_(m, Date.now()) };
+  try { var s = sumView_(m, ordersFor_(m.menuId)); r.summary = s.summary; r.callText = s.callText; } catch (e) {}
+  return r;
 }
 
-function summaryFor_(m) {
-  var orders = ordersFor_(m.menuId);
+/** 統計頁要的資料：菜單、統計、叫餐文字 */
+function sumView_(m, orders) {
   var s = computeSummary_(m.items, orders);
-  return { summary: s, callText: buildCallText_(m, s) };
+  return { menu: publicMenu_(m, Date.now()), summary: s, callText: buildCallText_(m, s) };
 }
 
 function apiGetSummary_(user, req) {
   var m = menuById_(req.menuId);
   if (!m) return { ok: true, menu: null };
   assertManage_(user, m);
-  var r = summaryFor_(m);
-  return { ok: true, menu: publicMenu_(m, Date.now()), summary: r.summary, callText: r.callText };
+  var r = sumView_(m, ordersFor_(m.menuId));
+  r.ok = true;
+  return r;
 }
 
 function apiSetPaid_(user, req) {
@@ -1321,11 +1398,57 @@ function apiSetPaid_(user, req) {
       sh.deleteRow(o._row);
       return { ok: true, payStatus: 'confirmed', removed: true };
     }
-    // 確認收款 = 收到的錢等於現在的訂單金額（加點補差額、多付退款後都一樣）；取消確認 = 歸零
-    // paid、claimedAt、confirmedAt、paidAmount 四欄相鄰，一次寫入
-    sh.getRange(o._row, ORDER_HEADERS.indexOf('paid') + 1, 1, 4).setValues([[paid, o.claimedAt || '', paid ? Date.now() : '', paid ? o.amount : '']]);
+    markPaid_(sh, o, paid);
     return { ok: true, payStatus: paid ? 'confirmed' : (o.claimedAt ? 'claimed' : 'unpaid') };
   });
+}
+/**
+ * 確認收款 = 收到的錢等於現在的訂單金額（加點補差額、多付退款後都一樣）；取消確認 = 歸零。
+ * paid、claimedAt、confirmedAt、paidAmount 四欄相鄰，一次寫入
+ */
+function markPaid_(sh, o, paid) {
+  sh.getRange(o._row, ORDER_HEADERS.indexOf('paid') + 1, 1, 4).setValues([[paid, o.claimedAt || '', paid ? Date.now() : '', paid ? o.amount : '']]);
+}
+
+/** 欠款總表：自己發布的菜單、最近 60 天（跟同事的點餐紀錄一樣），不列自己點的 */
+function debtsOf_(user) {
+  var since = Date.now() - HISTORY_DAYS_ * 86400000;
+  var menus = menuHeads_().filter(function (m) { return m.createdAt >= since && payOwnerOf_(m) === user.userId; });
+  var orders = menus.length ? ordersForMenus_(menus.map(function (m) { return m.menuId; })) : [];
+  var d = computeDebts_(menus, orders.filter(function (o) { return o.userId !== user.userId; }), Date.now());
+  d.days = HISTORY_DAYS_;
+  return d;
+}
+
+/**
+ * 一個人的欠款一次全部確認收到。req: { userId, items: [{ menuId, amount（畫面上看到的訂單金額） }] }
+ * 先全部比對，有一筆跟畫面上不一樣就整批都不寫。
+ */
+function apiSetPaidAll_(user, req) {
+  var items = Array.isArray(req.items) ? req.items : [], uid = String(req.userId || '');
+  if (!uid || !items.length || items.length > 200) throw new Error('沒有要確認的款項');
+  withLock_(function () {
+    var want = {}, heads = {}, mine = {};
+    items.forEach(function (x) { want[String(x && x.menuId)] = Number(x && x.amount); });
+    var ids = Object.keys(want);
+    menuHeads_().forEach(function (m) { heads[m.menuId] = m; });
+    ids.forEach(function (id) {
+      if (!heads[id]) throw new Error('找不到這份菜單');
+      assertManage_(user, heads[id]);
+    });
+    ordersForMenus_(ids).forEach(function (o) { if (o.userId === uid) mine[o.menuId] = o; });
+    ids.forEach(function (id) {
+      var o = mine[id];
+      if (!o || o.amount !== want[id] || payBalance_(o).refund) {
+        throw new Error('「' + heads[id].store + '」' + formatDate_(heads[id].cutoff) + ' 的訂單剛剛改過，全部都還沒確認。已重新整理，請再看一次');
+      }
+    });
+    var sh = sheet_(SHEET_ORDERS, ORDER_HEADERS);
+    ids.forEach(function (id) { if (payBalance_(mine[id]).due) markPaid_(sh, mine[id], true); });
+  });
+  var r = { ok: true };
+  try { r.debts = debtsOf_(user); } catch (e) {} // 已經存好了；重讀失敗網頁會自己再抓
+  return r;
 }
 
 /** 從發布頁「歷史菜單」隱藏（菜單和訂單都保留，統計、個人紀錄不受影響） */
@@ -1406,12 +1529,10 @@ function groupName_(groupId) {
 /** 群組清單（快取 1 小時；機器人記到新群組時清掉） */
 var GROUPS_KEY_ = 'groups_v1';
 function groupRows_() {
-  var k = verKey_(GROUPS_KEY_), c = cacheGetJson_(k);
-  if (c) return c;
-  var rows = readRows_(SHEET_GROUPS, GROUP_HEADERS).filter(function (g) { return g.groupId; })
-    .map(function (g) { return { groupId: String(g.groupId), lastSeen: Number(g.lastSeen) || 0 }; });
-  cachePutJson_(k, rows, 3600);
-  return rows;
+  return cached_(GROUPS_KEY_, 3600, false, function () {
+    return readRows_(SHEET_GROUPS, GROUP_HEADERS).filter(function (g) { return g.groupId; })
+      .map(function (g) { return { groupId: String(g.groupId), lastSeen: Number(g.lastSeen) || 0 }; });
+  });
 }
 function apiListGroups_() {
   var groups = groupRows_();
@@ -1487,7 +1608,7 @@ function handleEvent_(ev) {
     if (!act.length) return reply_(ev.replyToken, [textMsg_('還沒有你發布的菜單。')]);
     // 每份菜單一則訊息（LINE 一次回覆最多 5 則）
     return reply_(ev.replyToken, act.slice(0, 5).map(function (cm) {
-      var r = summaryFor_(cm);
+      var r = sumView_(cm, ordersFor_(cm.menuId));
       return textMsg_(buildStatsText_(cm, r.summary, menuIsOpen_(cm, Date.now())));
     }));
   }
@@ -1657,13 +1778,7 @@ var SHEET_STORES = 'Stores';
 var STORE_HEADERS = ['storeId', 'name', 'phone', 'itemsJson', 'createdAt', 'updatedAt', 'notes'];
 
 var STORES_KEY_ = 'stores_v2'; // v2：電話補回開頭的 0
-function allStores_(fresh) {
-  var key = verKey_(STORES_KEY_);
-  if (!fresh) { var hit = cacheGetJson_(key); if (hit) return hit; }
-  var list = readStores_();
-  cachePutJson_(key, list, 600);
-  return list;
-}
+function allStores_(fresh) { return cached_(STORES_KEY_, 600, fresh, readStores_); }
 function readStores_() {
   return readRows_(SHEET_STORES, STORE_HEADERS).filter(function (r) { return r.storeId; }).map(function (r) {
     var items = [];
@@ -1818,14 +1933,11 @@ function myPays_(user) {
  */
 var PAYS_KEY_ = 'pays_meta_v3'; // v3：多了 ownerId
 function payMetas_() {
-  var key = verKey_(PAYS_KEY_);
-  var hit = cacheGetJson_(key);
-  if (hit) return hit;
-  var list = allPayMethods_().map(function (m) {
-    return { payId: m.payId, label: m.label, note: m.note, hasImage: !!m.image, linePay: m.linePay, linePayName: m.linePayName, updatedAt: m.updatedAt, ownerId: m.ownerId };
+  return cached_(PAYS_KEY_, 21600, false, function () {
+    return allPayMethods_().map(function (m) {
+      return { payId: m.payId, label: m.label, note: m.note, hasImage: !!m.image, linePay: m.linePay, linePayName: m.linePayName, updatedAt: m.updatedAt, ownerId: m.ownerId };
+    });
   });
-  cachePutJson_(key, list, 21600);
-  return list;
 }
 
 /** 收款圖片。req.ids：要哪幾個收款方式的圖片（最多 PAY_MAX_METHODS 個） */
@@ -1911,34 +2023,29 @@ var ITEM_PHOTO_DAILY = 30;                       // 一般人每天最多傳幾�
 
 function photoKey_(s) { return String(s || '').replace(/\s+/g, '').toLowerCase(); }
 
-function allItemPhotos_() {
-  return readRows_(SHEET_ITEM_PHOTOS, ITEM_PHOTO_HEADERS).filter(function (r) { return r.photoId; }).map(function (r) {
+/** 所有照片的基本資料，不讀圖片（一張約 60KB） */
+function itemPhotoHeads_() {
+  return headRows_(SHEET_ITEM_PHOTOS, ITEM_PHOTO_HEADERS, 5, 'byName').map(function (r) {
     return {
       photoId: String(r.photoId), store: String(r.store || ''), item: String(r.item || ''), uploadedBy: String(r.uploadedBy || ''),
-      uploadedAt: Number(r.uploadedAt) || 0, image: String(r.img1 || '').slice(1) + String(r.img2 || '').slice(1),
-      byName: String(r.byName || ''), _row: r._row
+      uploadedAt: Number(r.uploadedAt) || 0, byName: String(r.byName || ''), _row: r._row
     };
   });
 }
 /** 給網頁的清單：{ id, store, item（都是對應用的 key）, v（版本）, by, byName }，不含圖片 */
 function itemPhotoList_() {
-  var key = verKey_(ITEM_PHOTOS_KEY_);
-  var hit = cacheGetJson_(key);
-  if (!hit) {
-    hit = allItemPhotos_().map(function (p) { return { id: p.photoId, store: p.store, item: p.item, v: p.uploadedAt, by: p.uploadedBy, lineName: p.byName }; });
-    cachePutJson_(key, hit, 21600);
-  }
-  return hit.map(function (p) {
+  return cached_(ITEM_PHOTOS_KEY_, 21600, false, function () {
+    return itemPhotoHeads_().map(function (p) { return { id: p.photoId, store: p.store, item: p.item, v: p.uploadedAt, by: p.uploadedBy, lineName: p.byName }; });
+  }).map(function (p) {
     return { id: p.id, store: p.store, item: p.item, v: p.v, by: p.by, byName: personName_(p.by, p.lineName) || p.lineName || '' };
   });
 }
 
 function apiGetItemPhotos_(req) {
-  var want = {};
-  (Array.isArray(req.ids) ? req.ids : []).slice(0, 20).forEach(function (id) { want[String(id)] = true; });
-  return { ok: true, photos: allItemPhotos_().filter(function (p) { return want[p.photoId] && p.image; }).map(function (p) {
-    return { id: p.photoId, v: p.uploadedAt, image: p.image };
-  }) };
+  var ids = (Array.isArray(req.ids) ? req.ids : []).slice(0, 20);
+  return { ok: true, photos: rowsById_(SHEET_ITEM_PHOTOS, ITEM_PHOTO_HEADERS, ids).map(function (r) {
+    return { id: String(r.photoId), v: Number(r.uploadedAt) || 0, image: String(r.img1 || '').slice(1) + String(r.img2 || '').slice(1) };
+  }).filter(function (p) { return p.image; }) };
 }
 
 /** 一般人只能幫看得到的菜單裡的品項傳照片；管理員（編輯店家時）不用指定菜單 */
@@ -1968,8 +2075,7 @@ function apiSaveItemPhoto_(user, admin, req) {
   var used = Number(cache.get(dayKey) || 0);
   if (!admin && used >= ITEM_PHOTO_DAILY) throw new Error('今天已經傳了 ' + ITEM_PHOTO_DAILY + ' 張照片，明天再來吧');
   return withLock_(function () {
-    var list = allItemPhotos_();
-    var cur = list.filter(function (p) { return p.store === t.store && p.item === t.item; })[0];
+    var cur = itemPhotoHeads_().filter(function (p) { return p.store === t.store && p.item === t.item; })[0];
     if (cur && !admin && cur.uploadedBy !== user.userId) throw new Error('這個品項已經有照片了，只有管理員或原本上傳的人可以換');
     var now = Date.now(), sh = sheet_(SHEET_ITEM_PHOTOS, ITEM_PHOTO_HEADERS);
     var chunks = splitChunks_(s, PAY_IMAGE_CHUNK);
@@ -1987,7 +2093,7 @@ function apiSaveItemPhoto_(user, admin, req) {
 
 function apiDeleteItemPhoto_(user, admin, req) {
   return withLock_(function () {
-    var p = allItemPhotos_().filter(function (x) { return x.photoId === String(req.photoId || ''); })[0];
+    var p = itemPhotoHeads_().filter(function (x) { return x.photoId === String(req.photoId || ''); })[0];
     if (!p) throw new Error('找不到這張照片，可能已經刪掉了');
     if (!admin && p.uploadedBy !== user.userId) throw new Error('只有管理員或上傳的人可以刪除這張照片');
     sheet_(SHEET_ITEM_PHOTOS, ITEM_PHOTO_HEADERS).deleteRow(p._row);

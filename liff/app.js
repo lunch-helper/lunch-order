@@ -8,7 +8,7 @@
   var $sheet = document.getElementById('sheet');
 
 
-  var APP_BUILD = '20261225-safe1';
+  var APP_BUILD = '20261225-debt1';
   var pickerPending_ = false;
 
   /* ---------------- 除錯紀錄（給 iPhone 拍照問題用） ---------------- */
@@ -88,6 +88,7 @@
     payMethods: null, payLoading: false, payBusy: false, payEdit: null, copyingMenu: '',
     itemPhotos: [], photoTarget: null, photoUploading: '',
     unsent: null, movedFrom: '', menuTouched: false, // 截止了沒送出的內容、舊連結的菜單編號、自己切換過菜單
+    sumMode: 'menu', debts: null, debtsLoading: false, debtsErr: '', sumExtra: null, // 統計頁看單份還是欠款總表；清單以外的舊菜單
     orderAt: 0, sums: {} // 點餐頁什麼時候更新的、看過的統計（只放記憶體，不存進手機）
   };
 
@@ -175,13 +176,14 @@
    * 只有「重送也不會重複」的動作才自動重試；發布、推播這類可能已經做完，只提示先確認。
    */
   var RETRY_ACTIONS_ = ['login', 'bootstrap', 'getMenu', 'getSummary', 'adminData', 'listMenus', 'listStores', 'listGroups', 'listAdmins',
-    'getPayInfo', 'getPayImages', 'getItemPhotos', 'myHistory', 'saveOrder', 'claimPaid', 'setRealName'];
+    'getPayInfo', 'getPayImages', 'getItemPhotos', 'myHistory', 'listDebts', 'saveOrder', 'claimPaid', 'setRealName'];
   var NET_HINTS_ = {
     saveOrder: '網路不穩，不確定有沒有送出',
     claimPaid: '網路不穩，請再按一次',
     setRealName: '網路不穩，請再試一次',
     extractMenu: '連線中斷，AI 辨識沒有完成。請再按一次辨識',
     publishMenu: '連線中斷，不確定有沒有發布成功。請先到「統計收錢」看有沒有這份菜單，沒有再重新發布',
+    setPaidAll: '連線中斷，不確定有沒有存好。已重新整理，請再看一次',
     pushMenu: '連線中斷，不確定有沒有推播成功。請先看群組有沒有收到，再決定要不要重推'
   };
   var NET_WAIT_ = [800, 2000];
@@ -221,7 +223,7 @@
   }
   /* 斷線重試結束 */
   /* 正在存幾筆、存過幾次：背景抓資料時剛好在存，拿到的可能是存之前的，不能拿來蓋掉畫面 */
-  var WRITES_ = ['saveOrder', 'cancelOrder', 'claimPaid', 'setPaid', 'closeMenu', 'reopenMenu'];
+  var WRITES_ = ['saveOrder', 'cancelOrder', 'claimPaid', 'setPaid', 'setPaidAll', 'closeMenu', 'reopenMenu'];
   var writes_ = 0, writeSeq_ = 0;
   /** 開始讀之前呼叫；讀完再呼叫它回傳的函式，true = 讀的期間沒有存過東西 */
   function readMark_() { var q = writeSeq_; return function () { return !writes_ && q === writeSeq_; }; }
@@ -235,6 +237,11 @@
     };
     p.then(end, end);
     return p;
+  }
+  /** 存完順便回傳最新數字（key）的動作：期間還存了別的，那份數字可能少算，丟掉讓畫面自己再抓 */
+  function cleanWrite_(action, data, key) {
+    var p = api(action, data), q = writeSeq_;
+    return p.then(function (r) { if (writes_ || writeSeq_ !== q + 1) delete r[key]; return r; });
   }
   function apiOnce_(action, data, n) {
     if (MOCK) {
@@ -316,6 +323,7 @@
   var liffReady = null; // 登入好的 Promise；api() 會先等它
   var bootT0 = Date.now();
   function saveBootCache_(r) {
+    if (r.admin && r.admin.sum) r = Object.assign({}, r, { admin: Object.assign({}, r.admin, { sum: undefined }) }); // 統計有同事的訂單，不存進手機
     try { localStorage.setItem(BOOT_KEY, JSON.stringify({ t: Date.now(), r: r })); }
     catch (e) {
       // 太大（收款圖片）就不存圖片
@@ -346,6 +354,7 @@
       S.menus = r.admin.menus || [];
       S.stores = r.admin.stores || [];
       S.groups = r.admin.groups || [];
+      if (!fromCache && !keep) gotSum_(r.admin.sum);
       pickSumMenu_();
       if (!fromCache) S.adminLoadedAt = Date.now();
     }
@@ -548,13 +557,13 @@
    */
   var refreshDue_ = false;
   function autoRefresh_(age) {
-    var sum = S.tab === 'admin' && S.adminView === 'summary';
+    var sum = S.tab === 'admin' && S.adminView === 'summary', debts = sum && S.sumMode === 'debts';
     if (!S.user || S.bootPending || document.visibilityState === 'hidden' || (S.tab === 'admin' && !sum)) return;
-    if (!refreshDue_ && Date.now() - ((sum ? S.sum && S.sum.at : S.orderAt) || 0) < age) return;
+    if (!refreshDue_ && Date.now() - ((debts ? S.debts && S.debts.at : sum ? S.sum && S.sum.at : S.orderAt) || 0) < age) return;
     // 開著視窗、正在送出時先不動，記著，等一下再更新（報給店家的視窗在等最後的數字，要更新）
     refreshDue_ = (sheetOpen_() && !(sum && callSheetOpen_())) || writes_ > 0 || S.saving || !!S.sending;
     if (refreshDue_) return;
-    if (!sum) reloadMenus_(); else if (!S.sumLoading) loadSummary(true);
+    if (!sum) reloadMenus_(); else if (debts) loadDebts_(true); else if (!S.sumLoading) loadSummary(true);
   }
   function staleHtml_() {
     if (S.staleError) return '<div class="banner err small">' + icon('alert') + '<span>更新失敗，畫面是上次的資料：' + esc(S.staleError) + '</span><button class="btn sm" style="flex:none;margin-left:auto" data-act="reload">重試</button></div>';
@@ -1681,10 +1690,10 @@
       S.bootPending.then(function () {
         if (S.tab !== 'admin') return;
         if (!S.adminLoadedAt) return refreshAdmin_();
-        if (S.adminView === 'summary') loadSummary(); else render();
+        if (S.adminView === 'summary') showSumView_(); else render();
       });
     } else if (S.adminLoadedAt && Date.now() - S.adminLoadedAt < 5 * 60000) {
-      if (S.adminView === 'summary') loadSummary();
+      if (S.adminView === 'summary') showSumView_();
     } else refreshAdmin_();
     if (!S.storeEdit) {
       try { var se = JSON.parse(localStorage.getItem('lunch_store_edit') || 'null'); if (se) S.storeEdit = se; } catch (e) {}
@@ -1692,14 +1701,16 @@
   }
   /** 管理頁資料一次拿（菜單、店家、群組、收款方式）；舊版後端沒有 adminData 就分開拿 */
   function refreshAdmin_() {
+    var ok = readMark_();
     return api('adminData', { lazyPayImages: true, menuId: S.menu && S.menu.menuId }).then(function (r) {
       S.menus = r.menus || []; S.stores = r.stores || []; S.groups = r.groups || []; S.menusStale = false;
       setPayMethods_(r.payMethods || []);
       if (r.itemPhotos) S.itemPhotos = r.itemPhotos;
       S.adminLoadedAt = Date.now();
+      if (ok()) gotSum_(r.sum);
       pickSumMenu_(true);
       if (S.tab !== 'admin') return;
-      if (S.adminView === 'summary') loadSummary(); else render();
+      if (S.adminView === 'summary') showSumView_(); else render();
     }).catch(function (e) {
       if (!/未知的動作/.test(e.message)) return toast(e.message, 4000);
       api('listGroups').then(function (r) { S.groups = r.groups || []; if (S.tab === 'admin') render(); }).catch(function () {});
@@ -1736,7 +1747,9 @@
   function sumMenus_() {
     var me = S.user && S.user.userId;
     if (S.isOwner && S.sumAll === undefined) { try { S.sumAll = localStorage.getItem(SUM_ALL_KEY) === '1'; } catch (e) { S.sumAll = false; } }
-    return S.menus.filter(function (m) { return !m.payOwner || m.payOwner === me || (S.isOwner && S.sumAll); });
+    var list = S.menus.filter(function (m) { return !m.payOwner || m.payOwner === me || (S.isOwner && S.sumAll); }), x = S.sumExtra;
+    // 從欠款總表點進來的舊菜單，清單（最近 15 份）裡沒有就補在最後
+    return x && x.menuId === S.sumMenuId && !list.some(function (m) { return m.menuId === x.menuId; }) ? list.concat([x]) : list;
   }
   /**
    * 統計頁要看哪一份菜單：已經在看的就留在那份（剛結單的不會自己跳走），還沒看過才挑開放中的。
@@ -1761,6 +1774,18 @@
     S.sum = S.sums[S.sumMenuId] = r;
     if (m) S.menus.forEach(function (x) { if (x.menuId === m.menuId) { x.open = m.open; x.cutoff = m.cutoff; x.cutoffText = m.cutoffText; } });
   }
+  /** 開頁時後端順便給的統計：先放著，打開統計頁馬上看得到 */
+  function gotSum_(r) {
+    if (!r || !r.menu) return;
+    r.at = Date.now(); S.sums[r.menu.menuId] = r;
+    if (r.menu.menuId === S.sumMenuId) S.sum = r;
+  }
+  /** 打開統計頁：剛剛（15 秒內）才拿到的就不用再抓 */
+  function showSumView_() {
+    var d = S.sumMode === 'debts' ? S.debts : S.sum;
+    if (d && Date.now() - d.at < 15000 && !d.wait && !pastCutoff_(d.menu)) return render();
+    return S.sumMode === 'debts' ? loadDebts_() : loadSummary();
+  }
   /** quiet：自動更新，失敗不跳訊息 */
   function loadSummary(quiet) {
     if (!S.sumMenuId) { render(); return Promise.resolve(); }
@@ -1781,6 +1806,70 @@
     S.sumMenuId = id; S.sumPicked = true; S.sum = S.sums[id] || null;
     loadSummary();
   }
+
+  /* ----- 欠款總表：自己發布的菜單，誰還沒付、哪幾餐 ----- */
+  function loadDebts_(quiet) {
+    if (S.debtsLoading) return Promise.resolve();
+    var ok = readMark_();
+    S.debtsLoading = true; S.debtsErr = ''; render();
+    return api('listDebts').then(function (r) {
+      S.debtsLoading = false;
+      if (!ok()) { refreshDue_ = true; render(); autoRefresh_(0); return; } // 讀的時候剛好在存，存好再讀一次
+      setDebts_(r.debts); render();
+    }).catch(function (e) {
+      S.debtsLoading = false;
+      S.debtsErr = /未知的動作/.test(e.message) ? '欠款總表要先更新 Google 後端：把 Code.gs、Core.gs 貼到 Apps Script，再重新部署。' : e.message;
+      render(); if (!quiet && S.debts) toast(S.debtsErr, 4000);
+      return false;
+    });
+  }
+  function setDebts_(d) { d.at = Date.now(); S.debts = d; }
+  function debtsHtml_() {
+    var d = S.debts;
+    var h = '<div class="card"><div class="row between"><div class="muted small">' + (d && d.at ? '資料時間 ' + timeText_(d.at) : '') + '</div>' +
+      '<button class="btn sm" data-act="refreshDebts"' + (S.debtsLoading ? ' disabled' : '') + '>' + (S.debtsLoading ? '<span class="spinner inline"></span> 更新中…' : icon('refresh') + '重新整理') + '</button></div>';
+    if (S.debtsErr) h += '<div class="banner warn" style="margin-top:10px">' + icon('alert') + '<span>' + esc(S.debtsErr) + '</span></div>';
+    if (!d) return h + (S.debtsErr ? '' : skeletonHtml_('stats', 3)) + '</div>';
+    h += '<div class="grid3 debtsum"><div class="stat st-none"><b>' + money(d.due - d.claimed) + '</b><span>還沒付</span></div>' +
+      '<div class="stat st-warn"><b>' + money(d.claimed) + '</b><span>說付了，待確認</span></div>' +
+      '<div class="stat"><b>' + money(d.refund) + '</b><span>要退給同事</span></div></div>';
+    if (d.due) h += '<div class="btnrow"><button class="btn sm" data-act="shareDebts">' + icon('share') + '分享催款名單</button><button class="btn sm" data-act="copyDebts">' + icon('copy') + '複製催款名單</button></div>';
+    h += '<p class="muted small debtnote">只算你發布的菜單、最近 ' + d.days + ' 天，不含你自己點的。</p></div>';
+    if (!d.people.length) return h + '<div class="empty"><div class="big">' + icon('checkCircle', 'xl') + '</div>大家都付清了</div>';
+    d.people.forEach(function (p) {
+      h += '<div class="card debt"><div class="row between"><b class="nm">' + esc(p.name) + '</b><b>' + (p.due ? money(p.due) : '') + (p.refund ? ' <span class="refund">要退 ' + money(p.refund) + '</span>' : '') + '</b></div>' +
+        p.items.map(function (x) {
+          return '<button class="debtrow" data-act="debtMenu" data-uid="' + esc(p.userId) + '" data-id="' + esc(x.menuId) + '"><span class="info">' + esc(x.dateText + ' ' + x.store) +
+            (x.open ? '<span class="muted small">・點餐中</span>' : '') + (x.due && x.paidAmount ? '<span class="muted small">・已付 ' + money(x.paidAmount) + '，補差額</span>' : '') + '</span>' +
+            '<span class="chip ' + (x.refund || x.payStatus === 'claimed' ? 'warn' : 'gray') + '">' + (x.refund ? '待退款' : STATUS_TEXT[x.payStatus]) + '</span><b>' + money(x.refund || x.due) + '</b></button>';
+        }).join('') +
+        (p.due ? '<button class="btn primary block" data-act="payAllDebt" data-uid="' + esc(p.userId) + '">' + icon('check') + (p.items.filter(function (x) { return x.due; }).length > 1 ? '全部收到 ' : '確認收到 ') + money(p.due) + '</button>' : '') +
+        (p.refund ? '<p class="muted small">退完錢，點上面「待退款」那筆進去按「已退款」。</p>' : '') + '</div>';
+    });
+    return h;
+  }
+  /** 點欠款的某一筆：打開那份菜單的統計 */
+  function openDebtMenu_(uid, id) {
+    var p = S.debts.people.filter(function (x) { return x.userId === uid; })[0];
+    var x = p && p.items.filter(function (y) { return y.menuId === id; })[0];
+    if (!x) return;
+    S.sumExtra = { menuId: id, store: x.store, cutoff: x.at, cutoffText: formatTime_(x.at), open: x.open, payOwner: S.user.userId };
+    S.sumMode = 'menu'; showSum_(id); window.scrollTo(0, 0);
+  }
+  /** 這個人欠的一次全部確認；送出畫面上的金額，有一筆剛改過後端就整批不寫 */
+  function payAllDebt_(uid) {
+    var p = S.debts.people.filter(function (x) { return x.userId === uid; })[0];
+    if (!p) return;
+    var list = p.items.filter(function (x) { return x.due; });
+    if (!confirm('已經收到「' + p.name + '」的 ' + money(p.due) + ' 了嗎？\n' + list.map(function (x) { return x.dateText + ' ' + x.store + ' ' + money(x.due); }).join('\n'))) return;
+    busy_(cleanWrite_('setPaidAll', { userId: uid, items: list.map(function (x) { return { menuId: x.menuId, amount: x.amount }; }) }, 'debts')).then(function (r) {
+      S.sums = {}; if (S.sum) S.sum.at = 0; // 單份菜單的統計也變了，切過去時重抓
+      toast('已確認收到「' + p.name + '」的 ' + money(p.due));
+      if (r.debts) { setDebts_(r.debts); render(); } else loadDebts_();
+    }).catch(function (e) { toast(e.message, 5000); loadDebts_(true); });
+  }
+  function debtText_() { return buildDebtText_(S.debts) + '\n👉 點餐頁的「我的點餐紀錄」看得到是哪幾筆，也可以從那裡付款：' + liffUrl(); }
+
   /** 今天的只寫時間，不是今天的才加日期 */
   function timeText_(ms) { return sameDay_(ms) ? formatTime_(ms).split(' ')[1] : formatTime_(ms); }
 
@@ -1947,7 +2036,11 @@
 
   function summaryHtml() {
     var list = sumMenus_(), me = S.user && S.user.userId;
-    var h = '<div class="card"><div class="row"><select class="txt" id="sumMenu" style="flex:1">' +
+    var h = '<div class="seg">' + [['menu', '單份菜單'], ['debts', '欠款總表']].map(function (v) {
+      return '<button data-act="sumMode" data-v="' + v[0] + '" class="' + (S.sumMode === v[0] ? 'on' : '') + '">' + v[1] + '</button>';
+    }).join('') + '</div>';
+    if (S.sumMode === 'debts') return h + debtsHtml_();
+    h += '<div class="card"><div class="row"><select class="txt" id="sumMenu" style="flex:1">' +
       (list.length ? '' : '<option>（還沒有你發布的菜單）</option>') +
       list.map(function (m) {
         var who = m.payOwner && m.payOwner !== me ? '・' + (m.payOwnerName || '其他管理員') : '';
@@ -2298,13 +2391,14 @@
     if (S.menu && S.menu.menuId === id) setMenu(m, S.myOrder);
     if (id !== S.sumMenuId || !S.sum) return render();
     S.sumPicked = true;
+    if (r.summary) { setSum_(r); return render(); } // 新版後端順便給了最新的統計，不用再抓
     S.sum.menu = m; S.sum.wait = !m.open;
     if (m.open) render(); else loadSummary(true); // 結單後只再抓一次最後的數字
   }
   /** then：結單後接著給最後的叫餐文字（從「複製文字」「撥打」進來的） */
   function closeMenu(then) {
     if (!then && !confirm('確定現在結單？結單後大家就不能再點或修改。')) return;
-    busy_(api('closeMenu', { menuId: S.sumMenuId })).then(function (r) {
+    busy_(cleanWrite_('closeMenu', { menuId: S.sumMenuId }, 'summary')).then(function (r) {
       toast('已結單'); applyStatus_(r);
       if (then && S.sum && r.menu.menuId === S.sumMenuId) callSheet_();
     }).catch(function (e) { toast(e.message, 4000); });
@@ -2326,7 +2420,7 @@
     var ms = 0, was = S.sum.menu.open;
     try { ms = parseCutoff_(v); } catch (e) {}
     if (ms <= Date.now()) return toast('截止時間要晚於現在');
-    busy_(api('reopenMenu', { menuId: S.sumMenuId, cutoff: v })).then(function (r) {
+    busy_(cleanWrite_('reopenMenu', { menuId: S.sumMenuId, cutoff: v }, 'summary')).then(function (r) {
       closeSheet(); applyStatus_(r);
       toast(was ? '截止時間改成 ' + timeText_(r.menu.cutoff) : '已重新開放，' + timeText_(r.menu.cutoff) + ' 截止', 4000);
     }).catch(function (e) { toast(e.message, 4000); });
@@ -2381,6 +2475,7 @@
     if (removing) sm.people.splice(prev.idx, 1);
     else setPersonPaid_(p, paid ? p.amount : 0, paid ? Date.now() : 0);
     recomputePayTotals_(sm); render();
+    if (S.debts) S.debts.at = 0; // 欠款總表下次打開要重抓
     // 送出畫面上看到的金額：同事剛好改了訂單的話，後端會拒絕，不會照新金額記成已收
     api('setPaid', { menuId: S.sumMenuId, userId: uid, paid: paid, amount: prev.amount }).catch(function (e) {
       if (removing) sm.people.splice(prev.idx, 0, p);
@@ -3000,7 +3095,7 @@
       case 'cancelOrder': cancelOrder(); break;
       case 'aview':
         S.adminView = el.dataset.v;
-        if (S.adminView === 'summary') { if (S.menusStale) { render(); loadMenus(); } else loadSummary(); }
+        if (S.adminView === 'summary') { if (S.menusStale && S.sumMode !== 'debts') { render(); loadMenus(); } else showSumView_(); }
         else if (S.adminView === 'admins') loadAdmins_();
         else render();
         break;
@@ -3070,6 +3165,12 @@
       case 'copyCall': copyText(S.sum.callText); if (S.sum.menu.open) closeSheet(); break;
       case 'callSheet': checkCutoff_(); if (S.sum.wait) toast('時間到了，正在讀最後的數字'); else callSheet_(); break;
       case 'refresh': refreshSummary(); break;
+      case 'sumMode': S.sumMode = el.dataset.v; showSumView_(); break;
+      case 'refreshDebts': loadDebts_(); break;
+      case 'debtMenu': openDebtMenu_(el.dataset.uid, el.dataset.id); break;
+      case 'payAllDebt': payAllDebt_(el.dataset.uid); break;
+      case 'shareDebts': shareText_(debtText_(), '已複製催款名單，貼到 LINE 群組就好'); break;
+      case 'copyDebts': copyText(debtText_()); break;
       case 'closeMenu': closeMenu(el.dataset.then === '1'); break;
       case 'pickCutoff': openCutoff_(); break;
       case 'setCutoff': setCutoff_((document.getElementById('cutoffInput') || {}).value); break;

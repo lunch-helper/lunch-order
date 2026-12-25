@@ -454,3 +454,12 @@ pre.calltext{white-space:pre-wrap;background:var(--muted);border:1px solid var(-
 .btnrow.extrow{align-items:center}
 .cutquick .btn{flex:1;flex-direction:column;gap:0;padding:8px 4px}
 pre.calltext.old{opacity:.45}
+
+/* 欠款總表 */
+.debtsum{margin-top:10px}
+.debtnote{margin:10px 0 0}
+.debt .nm{font-size:16px}
+.debt .refund{color:#B45309}
+.debtrow{display:flex;align-items:center;gap:8px;width:100%;min-height:44px;padding:8px 0;border:0;border-bottom:1px solid var(--line);background:none;font:inherit;font-size:14px;color:inherit;text-align:left}
+.debtrow .info{flex:1;min-width:0}
+.debt .btn.block{margin-top:12px}

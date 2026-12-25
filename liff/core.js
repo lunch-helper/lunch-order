@@ -506,6 +506,43 @@ function cleanPayInput_(req) {
   return out;
 }
 
+/**
+ * 欠款總表：每個人還欠哪幾筆。due = 還沒確認收到（含 claimed 說付了、待確認的），refund = 多付了要退的。
+ * menus 只要 menuId、store、cutoff、createdAt、status；已經付清的不列。欠最多的排前面，每個人的從舊到新。
+ */
+function computeDebts_(menus, orders, now) {
+  var byMenu = {}, byUser = {}, people = [], t = { due: 0, claimed: 0, refund: 0 };
+  (menus || []).forEach(function (m) { byMenu[m.menuId] = m; });
+  (orders || []).slice().sort(function (a, b) { return (a.updatedAt || 0) - (b.updatedAt || 0); }).forEach(function (o) {
+    var m = byMenu[o.menuId], b = payBalance_(o);
+    if (!m || !(b.due || b.refund)) return;
+    var p = byUser[o.userId], st = payStatusOf_(o), at = m.cutoff || m.createdAt;
+    if (!p) { p = byUser[o.userId] = { userId: o.userId, name: '', due: 0, claimed: 0, refund: 0, items: [] }; people.push(p); }
+    p.name = o.name; // 用最近一筆訂單上的名字
+    var claimed = st === 'claimed' ? b.due : 0;
+    p.due += b.due; p.claimed += claimed; p.refund += b.refund;
+    t.due += b.due; t.claimed += claimed; t.refund += b.refund;
+    p.items.push({ menuId: m.menuId, store: m.store, at: at, dateText: formatDate_(at), open: menuIsOpen_(m, now),
+      amount: Number(o.amount) || 0, paidAmount: b.paidAmount, due: b.due, refund: b.refund, payStatus: st });
+  });
+  people.forEach(function (p) { p.items.sort(function (a, b) { return a.at - b.at; }); });
+  people.sort(function (a, b) { return b.due - a.due || b.refund - a.refund; });
+  return { people: people, due: t.due, claimed: t.claimed, refund: t.refund };
+}
+/** 催款名單：只寫名字、金額、筆數 */
+function buildDebtText_(debts, now) {
+  var t = '【午餐欠款】' + formatDate_(now || Date.now()), any = false;
+  [['\n\n💸 還沒付款', false], ['\n\n🕓 已說付了、等我確認', true]].forEach(function (g) {
+    var rows = [];
+    debts.people.forEach(function (p) {
+      var list = p.items.filter(function (x) { return x.due && (x.payStatus === 'claimed') === g[1]; });
+      if (list.length) rows.push('\n・' + p.name + ' $' + list.reduce(function (s, x) { return s + x.due; }, 0) + '（' + list.length + ' 筆）');
+    });
+    if (rows.length) { any = true; t += g[0] + '（' + rows.length + ' 人）' + rows.join(''); }
+  });
+  return any ? t : t + '\n🎉 大家都付清了，謝謝！';
+}
+
 /** 給「還沒付款」名單用的分享文字（只列管理員還沒確認的人） */
 function buildUnpaidText_(menu, summary) {
   var none = summary.people.filter(function (p) { return p.payStatus === 'unpaid'; });
@@ -788,7 +825,7 @@ if (typeof module !== 'undefined' && module.exports) {
     setDrinkToText_: setDrinkToText_, parseSetDrinkText_: parseSetDrinkText_, menuDrinks_: menuDrinks_, setDrinkItem_: setDrinkItem_,
     setDrinkBase_: setDrinkBase_, resolveSetDrink_: resolveSetDrink_, setDrinkText_: setDrinkText_,
     payStatusOf_: payStatusOf_, paidAmountOf_: paidAmountOf_, payBalance_: payBalance_, carryPayment_: carryPayment_, payTotals_: payTotals_, validatePayImage_: validatePayImage_, splitChunks_: splitChunks_, cleanPayInput_: cleanPayInput_,
-    buildUnpaidText_: buildUnpaidText_,
+    buildUnpaidText_: buildUnpaidText_, computeDebts_: computeDebts_, buildDebtText_: buildDebtText_,
     parseGeminiJson_: parseGeminiJson_, lineLabel_: lineLabel_, defaultOption_: defaultOption_, hasStandardOption_: hasStandardOption_,
     isDrinkItem_: isDrinkItem_, guessDrink_: guessDrink_, drinkText_: drinkText_, DRINK_SWEET_: DRINK_SWEET_, DRINK_ICE_: DRINK_ICE_,
     resolveOption_: resolveOption_, findJsonCandidates_: findJsonCandidates_,

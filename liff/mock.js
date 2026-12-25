@@ -96,6 +96,9 @@
 
   // 前天的滷味還沒付：測點餐紀錄的「去付款」
   addOrder(me.userId, me.name, [{ itemId: 'i1', qty: 2 }, { itemId: 'i3', qty: 1 }], false, 86400e3 * 2, 0, 'mold');
+  addOrder('U1', '小美', [{ itemId: 'i2', qty: 2 }], false, 86400e3 * 2, 0, 'mold');
+  addOrder('U5', '志豪', [{ itemId: 'i1', qty: 1 }], true, 86400e3 * 2, 0, 'mold');
+  state.orders[state.orders.length - 1].paidAmount = 35; // 付過 $35，後來改少，要退 $20
 
   function pubStore(s) {
     return { storeId: s.storeId, name: s.name, phone: s.phone, notes: s.notes || '', items: s.items, itemCount: s.items.length, updatedAt: s.updatedAt, updatedText: formatTime_(s.updatedAt) };
@@ -133,7 +136,27 @@
     { id: 'ph2', store: pkey('好味便當'), item: pkey('排骨飯'), v: now - 4000, by: me.userId, byName: '小林', image: fakePhoto('#FDE68A', '🍖') }
   ];
   function photoList() { return state.photos.map(function (p) { return { id: p.id, store: p.store, item: p.item, v: p.v, by: p.by, byName: p.byName }; }); }
+  /** 跟後端一樣：自己發布的、開放中優先的那份 */
+  function firstSum() {
+    var own = state.menus.filter(function (m) { return (m.createdBy || me.userId) === me.userId; }).sort(function (a, b) { return b.createdAt - a.createdAt; });
+    var m = own.filter(function (x) { return menuIsOpen_(x, Date.now()); })[0] || own[0];
+    return m ? handlers.getSummary({ menuId: m.menuId }) : undefined;
+  }
+  function debts() {
+    var d = computeDebts_(state.menus.filter(function (m) { return (m.createdBy || me.userId) === me.userId; }), state.orders.filter(function (o) { return o.userId !== me.userId; }), Date.now());
+    d.days = 60; return d;
+  }
   var handlers = {
+    listDebts: function () { return { debts: debts() }; },
+    setPaidAll: function (d) {
+      var list = d.items.map(function (x) {
+        var o = state.orders.filter(function (y) { return y.menuId === x.menuId && y.userId === d.userId; })[0];
+        if (!o || o.amount !== x.amount) throw new Error('「' + byId(x.menuId).store + '」的訂單剛剛改過，全部都還沒確認。已重新整理，請再看一次');
+        return o;
+      });
+      list.forEach(function (o) { o.paid = true; o.confirmedAt = Date.now(); o.paidAmount = o.amount; });
+      return { debts: debts() };
+    },
     getItemPhotos: function (d) {
       var ids = d.ids || [];
       return { photos: state.photos.filter(function (p) { return ids.indexOf(p.id) >= 0; }).map(function (p) { return { id: p.id, v: p.v, image: p.image }; }) };
@@ -157,7 +180,7 @@
     bootstrap: function (d) {
       var r = handlers.getMenu(d);
       r.payMethods = payList(d);
-      r.admin = { menus: handlers.listMenus().menus, stores: handlers.listStores().stores, groups: state.groups };
+      r.admin = { menus: handlers.listMenus().menus, stores: handlers.listStores().stores, groups: state.groups, sum: firstSum() };
       r.itemPhotos = photoList();
       return r;
     },
@@ -219,11 +242,11 @@
       return { menu: pub(m), push: d.pushGroupId ? { ok: true } : null, liffUrl: 'https://liff.line.me/MOCK' };
     },
     pushMenu: function () { return { push: { ok: true } }; },
-    closeMenu: function (d) { var m = byId(d.menuId); m.status = 'closed'; return { menu: pub(m) }; },
+    closeMenu: function (d) { var m = byId(d.menuId); m.status = 'closed'; return handlers.getSummary(d); },
     reopenMenu: function (d) {
       var m = byId(d.menuId); var c = d.cutoff ? parseCutoff_(d.cutoff) : m.cutoff;
       if (c <= Date.now()) throw new Error('重新開放時，請設定一個晚於現在的截止時間');
-      m.cutoff = c; m.status = 'open'; return { menu: pub(m) };
+      m.cutoff = c; m.status = 'open'; return handlers.getSummary(d);
     },
     getSummary: function (d) {
       var m = byId(d.menuId); if (!m) return { menu: null };
@@ -261,7 +284,7 @@
       return { methods: state.pays.filter(function (p) { return p.ownerId === me.userId; }), mine: true };
     },
     adminData: function (d) {
-      return { menus: handlers.listMenus().menus, stores: handlers.listStores().stores, groups: state.groups, payMethods: payList(d), itemPhotos: photoList() };
+      return { menus: handlers.listMenus().menus, stores: handlers.listStores().stores, groups: state.groups, payMethods: payList(d), itemPhotos: photoList(), sum: firstSum() };
     },
     updateMenu: function (d) {
       var m = byId(d.menuId);

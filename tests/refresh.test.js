@@ -4,16 +4,16 @@ const assert = require('node:assert');
 const { loadApp } = require('./load');
 
 const NAMES = ['orderHasLines_', 'readMark_', 'api', 'menusOf_', 'applyMenuList_', 'syncMenuEntry_', 'reloadMenus_', 'pastCutoff_', 'markClosed_', 'lateError_', 'checkCutoff_', 'autoRefresh_',
-  'sumMenus_', 'pickSumMenu_', 'setSum_', 'loadSummary', 'showSum_', 'applyStatus_', 'closeMenu', 'timeText_', 'sameDay_'];
+  'sumMenus_', 'pickSumMenu_', 'setSum_', 'loadSummary', 'showSum_', 'gotSum_', 'showSumView_', 'cleanWrite_', 'loadDebts_', 'setDebts_', 'payAllDebt_', 'openDebtMenu_', 'saveBootCache_', 'applyStatus_', 'closeMenu', 'timeText_', 'sameDay_'];
 /** 每次呼叫後端都先停住，測試自己決定什麼時候、用什麼資料回應：calls[i].ok(資料) */
 function load(state, opt) {
   opt = opt || {};
   const calls = [], log = [], timers = [];
   const S = Object.assign({ user: { userId: 'Uboss' }, tab: 'order', adminView: 'summary', menuList: [], menu: null, myOrder: null, menus: [], sum: null, sums: {}, sumMenuId: '', orderAt: 0, isOwner: false, sumAll: false }, state);
   const env = {
-    S, WRITES_: ['saveOrder', 'cancelOrder', 'claimPaid', 'setPaid', 'closeMenu', 'reopenMenu'], writes_: 0, writeSeq_: 0, refreshDue_: false,
+    S, WRITES_: ['saveOrder', 'cancelOrder', 'claimPaid', 'setPaid', 'setPaidAll', 'closeMenu', 'reopenMenu'], writes_: 0, writeSeq_: 0, refreshDue_: false,
     netRetry_: (action, once) => once(0), apiOnce_: (action, data) => new Promise((ok, no) => calls.push({ action, data, ok, no })),
-    document: { visibilityState: 'visible' }, window: { scrollTo() {} }, localStorage: { getItem: () => '' }, LAST_MENU_KEY: 'x', SUM_ALL_KEY: 'y',
+    document: { visibilityState: 'visible' }, window: { scrollTo() {} }, localStorage: { getItem: () => '', setItem: (k, v) => log.push(v) }, BOOT_KEY: 'boot', money: n => '$' + n, LAST_MENU_KEY: 'x', SUM_ALL_KEY: 'y',
     sheetOpen_: () => !!opt.sheet, callSheetOpen_: () => !!opt.callSheet, callSheet_: () => log.push('callSheet'), render: () => log.push('render'), toast: m => log.push(m), confirm: () => true,
     busy_: p => p, deepMenuId_: () => '', setTimeout: (f, ms) => { timers.push([f, ms]); },
     setMenu: (m, o) => { S.menu = m; S.myOrder = o; }
@@ -167,4 +167,64 @@ test('剛打開、還沒看統計：清單更新後改挑開放中的', () => {
   const a = load({ menus: [M('A', { open: false }), M('B')], sumMenuId: 'A' });
   a.pickSumMenu_(true);
   assert.strictEqual(a.S.sumMenuId, 'B');
+});
+
+test('結單的回應帶最後統計：一趟就好，不再抓；結單途中又存了別的就不能用那份，改成重抓', async () => {
+  const A = M('A'), closed = () => SUM(M('A', { open: false }), '最後的');
+  let a = load({ tab: 'admin', menus: [A], sum: SUM(A, '舊的'), sumMenuId: 'A' });
+  a.closeMenu(true); a.calls[0].ok(closed()); await tick();
+  assert.deepStrictEqual([a.calls.length, a.S.sum.callText, !!a.S.sum.wait, a.S.sum.menu.open], [1, '最後的', false, false]);
+  assert.ok(a.log.includes('callSheet'));
+  a = load({ tab: 'admin', menus: [A], sum: SUM(A, '舊的'), sumMenuId: 'A' });
+  a.closeMenu(); a.api('setPaid', {});
+  a.calls[0].ok(closed()); await tick();
+  assert.deepStrictEqual([a.S.sum.callText, a.S.sum.wait], ['舊的', true]);
+  assert.strictEqual(a.calls[2].action, 'getSummary');
+});
+
+test('開頁帶回的統計：馬上看得到，15 秒內不重抓；存進手機的資料沒有統計', () => {
+  const a = load({ tab: 'admin', menus: [M('A')] });
+  a.gotSum_(SUM(M('A'), '開頁給的')); a.pickSumMenu_(true); a.showSumView_();
+  assert.deepStrictEqual([a.calls.length, a.S.sum.callText], [0, '開頁給的']);
+  a.S.sum.wait = true; a.showSumView_(); // 截止了、最後數字還沒讀到：一定要抓
+  assert.strictEqual(a.calls[0].action, 'getSummary');
+  a.gotSum_(undefined); // 舊後端沒有給
+  const r = { menus: [], admin: { menus: [1], sum: SUM(M('A'), '同事的訂單') } };
+  a.saveBootCache_(r);
+  assert.ok(!/同事的訂單/.test(a.log.at(-1)) && /"menus":\[1\]/.test(a.log.at(-1)));
+  assert.ok(r.admin.sum, '畫面用的那份還在');
+});
+
+const DEBTS = () => ({ due: 300, claimed: 0, refund: 10, days: 60, people: [{ userId: 'U1', name: '小美', due: 300, refund: 10, items: [
+  { menuId: 'A', store: '一', dateText: '12/24', at: 1, amount: 100, due: 100, refund: 0 }, { menuId: 'B', store: '二', dateText: '12/25', at: 2, amount: 250, due: 200, refund: 0 }, { menuId: 'C', store: '三', dateText: '12/25', at: 3, amount: 5, due: 0, refund: 10 }] }] });
+
+test('欠款總表：全部收到送出畫面上的訂單金額（要退的不送），單份統計之後要重抓；失敗就重讀', async () => {
+  const a = load({ tab: 'admin', sumMode: 'debts', sum: SUM(M('A'), ''), sums: { A: 1 }, debts: DEBTS() });
+  a.payAllDebt_('U1');
+  assert.deepStrictEqual(a.calls[0].data, { userId: 'U1', items: [{ menuId: 'A', amount: 100 }, { menuId: 'B', amount: 250 }] });
+  a.calls[0].ok({ debts: { people: [] } }); await tick();
+  assert.deepStrictEqual([a.S.debts.people.length, a.S.sum.at, a.S.sums, a.calls.length], [0, 0, {}, 1]);
+  a.S.debts = DEBTS(); a.payAllDebt_('U1');
+  a.calls[1].no(new Error('剛剛改過')); await tick();
+  assert.strictEqual(a.calls[2].action, 'listDebts');
+  assert.strictEqual(a.S.debts.people.length, 1);
+});
+
+test('欠款總表：舊後端提示先重新部署；自動更新抓欠款不抓統計', async () => {
+  const a = load({ tab: 'admin', sumMode: 'debts' });
+  a.autoRefresh_(60000); a.autoRefresh_(60000);
+  assert.deepStrictEqual(a.calls.map(c => c.action), ['listDebts']);
+  a.calls[0].no(new Error('未知的動作：listDebts')); await tick();
+  assert.match(a.S.debtsErr, /重新部署/);
+  assert.strictEqual(a.S.debtsLoading, false);
+});
+
+test('從欠款點進很舊的菜單：清單裡沒有也停在那份，換看別份後就不列', () => {
+  const a = load({ tab: 'admin', sumMode: 'debts', menus: [M('Z', { payOwner: 'Uboss' })], debts: DEBTS() });
+  a.openDebtMenu_('U1', 'A');
+  assert.deepStrictEqual([a.S.sumMode, a.S.sumMenuId, a.calls[0].data.menuId], ['menu', 'A', 'A']);
+  a.pickSumMenu_(true);
+  assert.strictEqual(a.S.sumMenuId, 'A');
+  a.showSum_('Z');
+  assert.deepStrictEqual(a.sumMenus_().map(m => m.menuId), ['Z']);
 });

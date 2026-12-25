@@ -44,9 +44,12 @@ function makeGas({ props = {}, fetchHandler }) {
   const sheets = {};
   const cache = {};
   const fetchLog = [];
+  // onLock：等鎖的時候別人剛好做了什麼；log：flush 和放開鎖的順序；cacheReads：跟快取拿了幾次
+  const hooks = { onLock: null, onFlush: null, log: [], cacheReads: 0 };
   const resp = (code, body) => ({ getResponseCode: () => code, getContentText: () => typeof body === 'string' ? body : JSON.stringify(body) });
   const globals = {
     SpreadsheetApp: {
+      flush() { hooks.log.push('flush'); if (hooks.onFlush) hooks.onFlush(); },
       getActiveSpreadsheet: () => ({
         getSheetByName: n => sheets[n] || null,
         insertSheet: n => (sheets[n] = makeSheet(n)),
@@ -61,10 +64,10 @@ function makeGas({ props = {}, fetchHandler }) {
         getProperties: () => Object.assign({}, props)
       })
     },
-    CacheService: { getScriptCache: () => ({ get: k => (k in cache ? cache[k] : null), put: (k, v) => { if (String(v).length > 100000) throw new Error('快取值超過 100KB'); cache[k] = String(v); }, remove: k => { delete cache[k]; },
-      getAll: ks => { const o = {}; ks.forEach(k => { if (k in cache) o[k] = cache[k]; }); return o; },
+    CacheService: { getScriptCache: () => ({ get: k => { hooks.cacheReads++; return k in cache ? cache[k] : null; }, put: (k, v) => { if (String(v).length > 100000) throw new Error('快取值超過 100KB'); cache[k] = String(v); }, remove: k => { delete cache[k]; },
+      getAll: ks => { hooks.cacheReads++; const o = {}; ks.forEach(k => { if (k in cache) o[k] = cache[k]; }); return o; },
       putAll: (obj) => { Object.keys(obj).forEach(k => { if (String(obj[k]).length > 100000) throw new Error('快取值超過 100KB'); cache[k] = String(obj[k]); }); } }) },
-    LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
+    LockService: { getScriptLock: () => ({ waitLock() { const f = hooks.onLock; hooks.onLock = null; if (f) f(); }, releaseLock() { hooks.log.push('release'); } }) },
     ContentService: { MimeType: { JSON: 'json' }, createTextOutput: s => ({ content: s, setMimeType() { return this; } }) },
     Utilities: {
       DigestAlgorithm: { SHA_256: 'sha256' },
@@ -81,7 +84,7 @@ function makeGas({ props = {}, fetchHandler }) {
       }
     }
   };
-  return { globals, sheets, cache, fetchLog, props };
+  return { globals, sheets, cache, fetchLog, props, hooks };
 }
 
 module.exports = { makeGas };

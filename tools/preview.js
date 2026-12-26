@@ -1,7 +1,7 @@
 // 用本機 Chrome（無頭模式）開模擬模式頁面、自動點幾下、截圖。需要 Node 22+（內建 WebSocket）。
 // 用法：node tools/preview.js [chrome路徑]
 const { spawn } = require('child_process');
-const http = require('http'), fs = require('fs'), path = require('path');
+const http = require('http'), fs = require('fs'), path = require('path'), os = require('os');
 const root = path.join(__dirname, '..');
 const outDir = path.join(root, 'screenshots-preview');
 const chrome = process.argv[2] || '/usr/bin/google-chrome';
@@ -19,8 +19,12 @@ const server = http.createServer((req, res) => {
 (async () => {
   const port = server.address().port;
   const dport = 9333 + Math.floor(Math.random() * 500);
+  // Chrome 153 起，全新設定檔會用空白密碼試登入 Windows，10 分鐘 10 次就鎖住使用者的帳戶：先寫好「檢查過了」，再關掉觸發的功能，兩樣都不能拿掉
+  const profile = path.join(os.tmpdir(), 'lunch-preview-' + Date.now());
+  fs.mkdirSync(profile, { recursive: true });
+  fs.writeFileSync(path.join(profile, 'Local State'), JSON.stringify({ password_manager: { os_password_blank: false, os_password_last_changed: '9223372036854775807' } }));
   const proc = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu', '--hide-scrollbars', `--remote-debugging-port=${dport}`,
-    '--user-data-dir=/tmp/lunch-preview-' + Date.now(), 'about:blank'], { stdio: 'ignore' });
+    '--user-data-dir=' + profile, '--disable-features=AutofillAiWalletPrivatePasses,AutofillAmbientAutofill', 'about:blank'], { stdio: 'ignore' });
   let target;
   for (let i = 0; i < 50 && !target; i++) {
     await sleep(200);
@@ -57,13 +61,14 @@ const server = http.createServer((req, res) => {
   async function go(q) { await send('Page.navigate', { url: `http://127.0.0.1:${port}/index.html${q}` }); await sleep(900); }
   const click = sel => evalJs(`(()=>{const e=document.querySelector(${JSON.stringify(sel)}); if(!e) return false; e.click(); return true;})()`);
   const text = sel => evalJs(`(()=>{const e=document.querySelector(${JSON.stringify(sel)}); return e ? e.textContent : null;})()`);
+  const openStores = async () => { await click('[data-act=pubFold][data-k=stores][aria-expanded=false]'); await sleep(200); };
   const checks = [];
   const check = (name, ok) => { checks.push([name, !!ok]); console.log(ok ? '✔' : '✖', name); };
   fs.mkdirSync(outDir, { recursive: true });
 
   await go('?mock=1');
   check('點餐頁顯示店名', (await text('.store')) === '好味便當');
-  check('顯示 13 個品項', (await evalJs(`document.querySelectorAll('.item').length`)) === 13);
+  check('顯示 17 個品項', (await evalJs(`document.querySelectorAll('.item').length`)) === 17);
 
   // Bug 1：欄位式規格
   await click('[data-act=pick][data-id=i11]'); await sleep(250);
@@ -91,7 +96,7 @@ const server = http.createServer((req, res) => {
   const sw = await evalJs(`[...document.querySelectorAll('.sheet [data-act=sweet]')].map(b=>b.textContent.trim())`);
   const ic = await evalJs(`[...document.querySelectorAll('.sheet [data-act=ice]')].map(b=>b.textContent.trim())`);
   check('飲料（珍珠奶茶）甜度：' + JSON.stringify(sw), JSON.stringify(sw) === JSON.stringify(['無糖', '微糖（3分）', '半糖', '少糖（7分）', '全糖']));
-  check('飲料冰塊：' + JSON.stringify(ic), JSON.stringify(ic) === JSON.stringify(['去冰', '微冰', '少冰', '正常冰']));
+  check('飲料冰塊：' + JSON.stringify(ic), JSON.stringify(ic) === JSON.stringify(['去冰', '微冰', '少冰', '正常冰', '溫', '熱']));
   await click('[data-act=addLine]'); await sleep(250);
   check('沒選甜度冰塊就按加入 → 提醒', (await text('.sheet .banner.warn') || '').includes('請先選'));
   await click('[data-act=sweet][data-v="半糖"]'); await sleep(150);
@@ -131,11 +136,12 @@ const server = http.createServer((req, res) => {
 
   // 管理：統計與收款狀態
   await click('[data-act=tab][data-tab=admin]'); await sleep(400);
-  check('管理有四個分頁', (await evalJs(`document.querySelectorAll('.seg button').length`)) === 4);
+  const seg = await evalJs(`[...document.querySelectorAll('.seg button')].map(b=>b.textContent)`);
+  check('最高管理員有五個分頁：' + JSON.stringify(seg), JSON.stringify(seg) === JSON.stringify(['發布菜單', '菜單管理', '統計收錢', '收款方式', '管理員']));
   await click('[data-act=aview][data-v=summary]'); await sleep(600);
   await evalJs(`(()=>{const s=document.getElementById('sumMenu'); if (s.value!=='mdemo'){ s.value='mdemo'; s.dispatchEvent(new Event('change',{bubbles:true})); }})()`); await sleep(600);
   const chips = await evalJs(`[...document.querySelectorAll('.person2 .chip')].map(c=>c.closest('.person2').querySelector('.nm').firstChild.textContent.trim()+':'+c.textContent)`);
-  check('統計頁每人顯示付款狀態：' + JSON.stringify(chips), chips.includes('小美:未付') && chips.includes('阿明:自稱已付') && chips.includes('王經理:已確認') && chips.includes('小林:自稱已付'));
+  check('統計頁每人顯示付款狀態：' + JSON.stringify(chips), chips.includes('小美:未付') && chips.includes('阿明:自稱已付') && chips.includes('王經理:已確認') && chips.includes('林小華（小林）:自稱已付'));
   check('顯示已確認／自稱已付／未付金額', (await text('.grid3')).includes('已確認收款') && (await text('.grid3')).includes('自稱已付') && (await text('.grid3')).includes('未付'));
   await shot('14-admin-summary-pay.png', true);
   await evalJs(`(()=>{const b=[...document.querySelectorAll('[data-act=confirmPay][data-v="1"]')].find(x=>x.closest('.person2').textContent.includes('阿明')); b.click();})()`); await sleep(400);
@@ -158,7 +164,10 @@ const server = http.createServer((req, res) => {
 
   // 常用店家
   await click('[data-act=aview][data-v=publish]'); await sleep(200);
-  check('發布頁顯示常用店家快捷', (await evalJs(`document.querySelectorAll('[data-act=useStore]').length`)) === 2);
+  // 常用店家平常是收起來的，展開才看得到
+  check('發布頁的常用店家先收起', (await evalJs(`document.querySelectorAll('[data-act=useStore]').length`)) === 0);
+  await openStores();
+  check('展開後顯示常用店家快捷', (await evalJs(`document.querySelectorAll('[data-act=useStore]').length`)) === 2);
   await click('[data-act=aview][data-v=stores]'); await sleep(200);
   check('菜單管理：常用店家 2 家，顯示更新日期', (await evalJs(`document.querySelectorAll('.mgrgroup.favg .mrow').length`)) === 2 && (await evalJs(`document.body.textContent.includes('更新')`)));
   await shot('8-stores-list.png', true);
@@ -171,6 +180,7 @@ const server = http.createServer((req, res) => {
 
   // 用常用店家發布
   await click('[data-act=aview][data-v=publish]'); await sleep(200);
+  await openStores();
   await click('[data-act=useStore]'); await sleep(300);
   check('點常用店家帶入店名與品項', (await evalJs(`document.querySelector('[data-field=store]').value`)) !== '' && (await evalJs(`document.querySelectorAll('.edit-item').length`)) > 0);
   await click('[data-act=publish]'); await sleep(500);
@@ -179,7 +189,7 @@ const server = http.createServer((req, res) => {
   check('發布後有「存成常用店家／更新」', saveBtn);
   await shot('10-published-save-store.png', true);
   await click('[data-act=savePublishedStore]'); await sleep(400);
-  check('存成常用店家成功', await evalJs(`document.body.textContent.includes('常用店家 ⭐')`));
+  check('更新常用店家成功', (await evalJs(`(document.querySelector('.banner.ok')||{}).textContent`)) === '已更新常用店家' && !(await evalJs(`document.getElementById('toast').textContent.includes('失敗')`)));
 
   // AI 進度
   await click('[data-act=newDraft]'); await sleep(200);
@@ -201,8 +211,9 @@ const server = http.createServer((req, res) => {
   await shot('20-photo-read-error.png');
 
   // 快取與版本
-  check('index.html 的 js/css 都有版本號', (await evalJs(`[...document.querySelectorAll('script[src],link[rel=stylesheet]')].every(e=>/[?&]v=\\d{8}-\\d{4}/.test(e.getAttribute('src')||e.getAttribute('href')))`)));
-  check('管理頁底部顯示版本：' + (await evalJs(`(document.querySelector('.ver')||{}).textContent`)), /版本 \d{8}-\d{4}/.test((await evalJs(`(document.querySelector('.ver')||{}).textContent`)) || ''));
+  const vers = await evalJs(`[...new Set([...document.querySelectorAll('script[src],link[rel=stylesheet]')].map(e=>((e.getAttribute('src')||e.getAttribute('href')).match(/[?&]v=(\\d{8}-\\w+)$/)||[])[1]||'沒有版本號'))]`);
+  check('index.html 的 js/css 都有同一個版本號：' + JSON.stringify(vers), vers.length === 1 && vers[0] !== '沒有版本號');
+  check('管理頁底部顯示版本：' + (await evalJs(`(document.querySelector('.ver')||{}).textContent`)), ((await evalJs(`(document.querySelector('.ver')||{}).textContent`)) || '').includes('版本 ' + vers[0]));
   // 照片欄位不會被重畫換掉
   const same = await evalJs(`(()=>{const a=document.getElementById('photoInput'); document.querySelector('[data-act=refresh]') && 0; return !document.getElementById('app').contains(a);})()`);
   check('照片 input 在 #app 外面（重新繪製不會換掉它）', same);
@@ -248,6 +259,9 @@ const server = http.createServer((req, res) => {
   const ct = (await text('.sheet')).replace(/\s+/g, ' ');
   check('我的訂單：珍珠奶茶 半糖 少冰 加 蘆薈、嫩仙草 $75 和 加 草仔粿 $70 分開兩行', ct.includes('半糖 少冰 加 蘆薈、嫩仙草') && ct.includes('加 草仔粿') && ct.includes('$145'));
   await click('.sheet [data-act=submit]'); await sleep(600);
+  // 重新開頁後模擬資料會還原，所以又要填一次本名
+  await evalJs(`document.getElementById('realNameInput').value = '林小華'`);
+  await click('.sheet [data-act=saveRealName]'); await sleep(600);
   check('付款卡金額含加料：你要付 $145', (await text('.sheet .paycard .owe')) === '你要付 $145');
   await shot('24-cart-toppings.png', true);
   await click('.sheet [data-act=closeSheet]'); await sleep(150);
@@ -273,6 +287,7 @@ const server = http.createServer((req, res) => {
   await evalJs(`localStorage.removeItem('lunch_boot_v1')`);
   await click('[data-act=tab][data-tab=admin]'); await sleep(1800);
   await click('[data-act=aview][data-v=publish]'); await sleep(300);
+  await openStores();
   await click('[data-act=useStore][data-id=s2]'); await sleep(300);
   await evalJs(`(()=>{const i=document.querySelector('[data-field=cutoff]'); if(i){ i.value=toLocalInput_(Date.now()+3600e3); i.dispatchEvent(new Event('input',{bubbles:true})); }})()`);
   await evalJs(`window.confirm=()=>true`);
